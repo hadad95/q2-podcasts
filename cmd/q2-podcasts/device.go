@@ -492,9 +492,12 @@ func (a *app) shows(off int) q2spot.Reply {
 	if end < len(shows) {
 		next = strconv.Itoa(end)
 	}
-	busy := false
+	busy, art := false, q2.HasCap("art")
 	var rows []q2spot.Row
 	for _, s := range shows[min(off, len(shows)):end] {
+		if art {
+			a.rowArt(s)
+		}
 		var sub string
 		switch {
 		case !s.Fetched && s.Refreshing:

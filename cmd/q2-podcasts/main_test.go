@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"net"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 	"q2-podcasts/internal/q2"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -61,10 +64,11 @@ func startApp(t *testing.T) (*app, string) {
 	}
 	t.Cleanup(func() { os.RemoveAll(socks) })
 	q2.CapsFile = filepath.Join(socks, "caps") // newer Q2 Pod's: the sleep feature offered
-	os.WriteFile(q2.CapsFile, []byte("playlist progress pages library sleep\n"), 0o644)
+	os.WriteFile(q2.CapsFile, []byte("playlist progress pages library sleep art\n"), 0o644)
 	o := options{dir: filepath.Join(card, ".podcasts"), card: card, statusFile: filepath.Join(socks, "state"),
 		browse: filepath.Join(socks, "b.sock"), control: filepath.Join(socks, "c.sock"), port: 18100,
-		resume: filepath.Join(card, "ringnav-resume"), sleep: filepath.Join(socks, "sleep"), ready: func() bool { return true }}
+		resume: filepath.Join(card, "ringnav-resume"), sleep: filepath.Join(socks, "sleep"), open: filepath.Join(socks, "open"),
+		art: filepath.Join(socks, "art"), ready: func() bool { return true }}
 	a, err := start(o)
 	if err != nil {
 		t.Fatal(err)
@@ -384,6 +388,59 @@ func TestFromTheBeginningPage(t *testing.T) {
 	}
 	if r := spot(t, a, "begin", si.Key); len(r.rows) == 0 || r.rows[0][2] != "Loading…" {
 		t.Fatalf("after beginread %+v", r)
+	}
+}
+
+// Shows' rows have covers (Q2 Pod's art word): each show's small cover, at the name Q2 Pod hashes
+// from the row's uri and context. And a new opening of the page fetches the feeds again.
+func TestShowCoversAndOpening(t *testing.T) {
+	var srv *httptest.Server
+	var gets atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/feed.xml", func(w http.ResponseWriter, r *http.Request) {
+		gets.Add(1)
+		fmt.Fprintf(w, `<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Art Show</title>
+<itunes:image href="%s/art.jpg"/><item><title>One</title><guid>1</guid><enclosure url="%s/a/1.mp3" type="audio/mpeg"/></item></channel></rss>`, srv.URL, srv.URL)
+	})
+	mux.HandleFunc("/art.jpg", func(w http.ResponseWriter, r *http.Request) {
+		img := image.NewRGBA(image.Rect(0, 0, 900, 900))
+		for i := range img.Pix {
+			img.Pix[i] = byte(i)
+		}
+		jpeg.Encode(w, img, nil)
+	})
+	srv = httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	a, _ := startApp(t)
+	si, err := a.lib.Subscribe(context.Background(), srv.URL+"/feed.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.lib.Art(context.Background()) != 1 {
+		t.Fatal("no cover made")
+	}
+	spot(t, a, "shows")
+	if artKey("show", "ab12") != "9b8e5bdb" { // q2-pod's art_url: FNV-1a 32 of "show\tab12"
+		t.Errorf("key %s", artKey("show", "ab12"))
+	}
+	f, err := os.Open(filepath.Join(a.opts.art, artKey("show", si.Key)+".jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := jpeg.DecodeConfig(f)
+	f.Close()
+	if err != nil || cfg.Width != 64 || cfg.Height != 64 {
+		t.Fatalf("cover %v %+v", err, cfg)
+	}
+
+	openStale = 0
+	t.Cleanup(func() { openStale = 10 * time.Minute })
+	before := gets.Load()
+	os.WriteFile(a.opts.open, []byte("12345\n"), 0o644)
+	for end := time.Now().Add(5 * time.Second); gets.Load() == before; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("an opening fetched nothing")
+		}
 	}
 }
 

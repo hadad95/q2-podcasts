@@ -73,6 +73,7 @@ type cache struct {
 	Kept    []feed.Episode `json:"kept,omitempty"`
 	Total   int            `json:"total,omitempty"`   // episodes the feed listed when last read
 	Partial bool           `json:"partial,omitempty"` // and that read was cut short
+	ArtOf   string         `json:"art,omitempty"`     // the Image its small cover (Art) was made from
 }
 
 type show struct {
@@ -119,11 +120,14 @@ type Library struct {
 	retagging atomic.Bool
 	merged    map[string]string // Open's merges, a dropped show's key: the kept one's, for the queue
 	reading   atomic.Int32      // whole feeds being read (ReadAll)
+	arting    atomic.Bool       // small covers being made (Art)
 }
 
-// ShowInfo is a show as the pages show it.
+// ShowInfo is a show as the pages show it; Art, its small cover's file, made from the Image ArtOf
+// ("" none yet).
 type ShowInfo struct {
 	Key, URL, Title, Author, Folder, Image string
+	Art, ArtOf                             string
 	Auto                                   bool
 	Episodes, OnCard                       int
 	Latest, Checked                        time.Time
@@ -415,6 +419,7 @@ func (l *Library) settle(merges []merge) {
 	for _, m := range merges {
 		os.Remove(l.cachePath(m.from))
 		os.Remove(l.allPath(m.from))
+		os.Remove(l.artPath(m.from))
 		if m.cache != nil {
 			l.saveCache(m.to, m.cache)
 		}
@@ -492,6 +497,7 @@ func info(s *show) ShowInfo {
 	if c := s.c; c != nil {
 		si.Fetched = !c.Checked.IsZero()
 		si.Author, si.Image, si.Checked, si.Err = c.Author, c.Image, c.Checked, c.Err
+		si.ArtOf = c.ArtOf
 		si.Episodes = len(c.Episodes)
 		if len(c.Episodes) > 0 {
 			si.Latest = c.Episodes[0].Date
@@ -506,7 +512,7 @@ func (l *Library) Shows() []ShowInfo {
 	out := make([]ShowInfo, 0, len(l.shows))
 	names := make([]map[string]string, 0, len(l.shows))
 	for _, s := range l.shows {
-		out = append(out, info(s))
+		out = append(out, l.info(s))
 		names = append(names, s.names)
 	}
 	l.mu.Unlock()
@@ -526,9 +532,18 @@ func (l *Library) Show(key string) (ShowInfo, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if s := l.find(key); s != nil {
-		return info(s), true
+		return l.info(s), true
 	}
 	return ShowInfo{}, false
+}
+
+// info is info(s) with its small cover's file.
+func (l *Library) info(s *show) ShowInfo {
+	si := info(s)
+	if si.ArtOf != "" {
+		si.Art = l.artPath(s.Key)
+	}
+	return si
 }
 
 func (l *Library) episode(s *show, e feed.Episode) EpisodeInfo {
@@ -1017,6 +1032,7 @@ func (l *Library) Unsubscribe(key string) error {
 	l.DL.CancelShow(key)
 	os.Remove(l.cachePath(key))
 	os.Remove(l.allPath(key))
+	os.Remove(l.artPath(key))
 	log.Printf("unsubscribed from %s", title)
 	return err
 }
@@ -1107,7 +1123,7 @@ func (l *Library) refresh(ctx context.Context, key string, full bool) error {
 			}
 			sort.SliceStable(nc.Episodes, func(i, j int) bool { return nc.Episodes[i].Date.After(nc.Episodes[j].Date) })
 			nc.Kept = l.keep(s, cur, nc, r.Feed.Episodes)
-			nc.Also = cur.Also
+			nc.Also, nc.ArtOf = cur.Also, cur.ArtOf
 		}
 		c = nc
 		if r.Final != "" {

@@ -148,6 +148,13 @@ func TestShrink(t *testing.T) {
 	if Shrink([]byte("RIFF\x00\x00\x00\x00WEBPVP8 ")) != nil {
 		t.Error("WebP taken")
 	}
+	th := Thumb(Shrink(j.Bytes()), 64) // a list row's cover
+	if cfg, _, err := image.DecodeConfig(bytes.NewReader(th)); err != nil || cfg.Width != 64 || cfg.Height != 42 {
+		t.Errorf("thumb: %v %+v", err, cfg)
+	}
+	if Thumb([]byte("not a jpeg"), 64) != nil {
+		t.Error("thumb of nothing")
+	}
 }
 
 // A PNG is shrunk a row at a time to what shrinking it whole gives, whatever its kind; one past 4

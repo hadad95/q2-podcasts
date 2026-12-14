@@ -69,6 +69,19 @@ func Shrink(b []byte) []byte {
 	return out.Bytes()
 }
 
+// Thumb is a cover (Cover's) at most side pixels a side, for a list row: nil when it can't be read.
+func Thumb(cover []byte, side int) []byte {
+	img, err := jpeg.Decode(bytes.NewReader(cover))
+	if err != nil {
+		return nil
+	}
+	var out bytes.Buffer
+	if jpeg.Encode(&out, shrink(img, side), &jpeg.Options{Quality: 85}) != nil {
+		return nil
+	}
+	return out.Bytes()
+}
+
 // progressive is whether a JPEG's frame (SOF2, 6, 10 or 14) is progressive, its markers read up to it
 // as image/jpeg reads them. Go keeps a progressive JPEG's coefficients until its last scan, 4 bytes a
 // pixel and colour: 67 MB for 3000 px.

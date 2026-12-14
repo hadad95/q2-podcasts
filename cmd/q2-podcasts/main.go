@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -39,6 +40,10 @@ const (
 	webHold      = 5 * time.Minute  // the phone's page used this recently keeps the Q2 awake
 )
 
+// openStale: a show's feed older than this is fetched again when the page is opened again (a var:
+// tests shorten it).
+var openStale = 10 * time.Minute
+
 // settings is .podcasts/config.json.
 type settings struct {
 	Key         string `json:"web_key"`      // the QR code's: signs a browser in
@@ -50,6 +55,8 @@ type options struct {
 	dir, card, statusFile, browse, control string
 	resume                                 string // Q2 Pod's places in what it played (resume.go)
 	sleep                                  string // the Sleep Timer's request to Q2 Pod (sleep.go)
+	open                                   string // Q2 Pod's note of each opening of the page
+	art                                    string // the Shows rows' covers, for Q2 Pod (art.go)
 	port                                   int
 	ready                                  func() bool // downloads may run; tests replace the Wi-Fi and card check
 }
@@ -77,7 +84,10 @@ type app struct {
 	loads    map[string]*load     // previews being fetched or fetched, by what was asked
 	placeMap map[uint32]int       // Q2 Pod's resume ring as last read (places), and its file's time
 	placesAt time.Time
-	sleepSet int // the Sleep Timer's minutes as last chosen, for its page's Selected
+	sleepSet int               // the Sleep Timer's minutes as last chosen, for its page's Selected
+	openSeen string            // the opening note as last read
+	artSent  map[string]string // a show's key: the cover its row's file was made from (art.go)
+	sweeping atomic.Bool       // a RefreshAll of the app's own runs (sweep)
 	quit     chan struct{}
 	once     sync.Once
 }
@@ -89,6 +99,8 @@ func main() {
 	flag.StringVar(&o.statusFile, "status-file", "/tmp/q2-podcasts.state", "the status file Q2 Pod reads")
 	flag.StringVar(&o.resume, "resume-file", "/mnt/data/ringnav-resume", "Q2 Pod's places in what it played")
 	flag.StringVar(&o.sleep, "sleep-file", "/tmp/q2-podcasts.sleep", "the Sleep Timer's request to Q2 Pod")
+	flag.StringVar(&o.open, "open-file", "/tmp/q2-podcasts.open", "Q2 Pod's note of each opening of the page")
+	flag.StringVar(&o.art, "art-dir", "/tmp/q2-podcasts.art", "the Shows rows' covers, for Q2 Pod")
 	flag.StringVar(&o.browse, "browse-socket", "/tmp/q2-podcasts.browse.sock", "Q2SPOT/1 for the Q2's page")
 	flag.StringVar(&o.control, "control-socket", "/tmp/q2-podcasts.sock", "datagrams: q quits")
 	flag.IntVar(&o.port, "port", 8100, "the phone page's port (the next free one if taken)")
@@ -200,7 +212,7 @@ func start(o options) (*app, error) {
 	// Turned on counts as used: the Q2 stays awake while the phone scans the code.
 	a := &app{opts: o, lib: lib, state: &q2.State{Path: o.statusFile}, ctx: ctx, cancel: cancel,
 		client: &http.Client{Transport: feeds, Timeout: 10 * time.Second}, used: time.Now(),
-		armed: map[string]time.Time{}, found: map[string]string{}, loads: map[string]*load{},
+		armed: map[string]time.Time{}, found: map[string]string{}, loads: map[string]*load{}, artSent: map[string]string{},
 		quit: make(chan struct{})}
 	a.set = loadSettings(o.dir)
 	if a.ln, a.port = listen(o.port); a.ln == nil {
@@ -221,13 +233,15 @@ func start(o options) (*app, error) {
 		log.Printf("control socket: %v", err)
 	}
 	lib.DL.Start()
+	a.openSeen = a.readOpen() // the opening that started it: the first sweep is its
 	go func() {
 		lib.Retag(ctx) // episodes an older version left untagged, with the art the feeds had
 		for first := true; ; first = false {
-			lib.RefreshAll(ctx, staleAfter)
+			a.sweep(staleAfter)
 			if first { // a cover the feed's fresh art address gives now
 				lib.Retag(ctx)
 			}
+			lib.Art(ctx)
 			select {
 			case <-ctx.Done():
 				return
@@ -240,6 +254,34 @@ func start(o options) (*app, error) {
 }
 
 func (a *app) shutdown() { a.once.Do(func() { close(a.quit) }) }
+
+// sweep refreshes the feeds older than stale, unless a sweep runs already (the hourly one, or an
+// opening's).
+func (a *app) sweep(stale time.Duration) {
+	if !a.sweeping.CompareAndSwap(false, true) {
+		return
+	}
+	defer a.sweeping.Store(false)
+	a.lib.RefreshAll(a.ctx, stale)
+}
+
+func (a *app) readOpen() string {
+	b, _ := os.ReadFile(a.opts.open)
+	return string(b)
+}
+
+// opened is whether Q2 Pod has noted another opening of the page since the last look: someone is
+// back, so feeds older than openStale are fetched again (an app left running between visits).
+func (a *app) opened() bool {
+	s := a.readOpen()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if s == "" || s == a.openSeen {
+		return false
+	}
+	a.openSeen = s
+	return true
+}
 
 // run writes the status file every second and stops by itself once unused for IdleMinutes with
 // nothing to download.
@@ -255,9 +297,13 @@ func (a *app) run() {
 			a.state.Remove()
 			os.Remove(a.opts.browse)
 			os.Remove(a.opts.control)
+			os.RemoveAll(a.opts.art)
 			log.Printf("stopped")
 			return
 		case <-t.C:
+			if a.opened() {
+				go a.sweep(openStale)
+			}
 			a.writeState()
 			s := a.settings()
 			a.mu.Lock()
@@ -274,7 +320,7 @@ func (a *app) run() {
 // working is whether something runs that standby would break: a feed being fetched, or a download
 // that can go ahead (Wi-Fi up).
 func (a *app) working() bool {
-	return a.lib.Refreshing() > 0 || a.lib.ReadingAll() || a.lib.Retagging() || a.lib.DL.Busy() || a.lib.DL.Pending() && q2.LocalIP() != ""
+	return a.lib.Refreshing() > 0 || a.lib.ReadingAll() || a.lib.Retagging() || a.lib.Arting() || a.lib.DL.Busy() || a.lib.DL.Pending() && q2.LocalIP() != ""
 }
 
 // URL is the phone page's address, and with the key the one the QR code opens (signed in at

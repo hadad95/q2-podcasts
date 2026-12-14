@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -234,5 +235,45 @@ func TestFromTheBeginningShortAndCut(t *testing.T) {
 	}
 	if got := walk(t, l, si.Key); !inOrder(got, ar.First, 1201) {
 		t.Fatalf("cut %d: %q", len(got), got[:2])
+	}
+}
+
+// A show's small cover is made once, again when the feed's cover changes, and goes with the show.
+func TestArt(t *testing.T) {
+	f, dir := newFake(t), t.TempDir()
+	l := open(t, dir)
+	si, err := l.Subscribe(context.Background(), f.URL+"/feed.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := l.Show(si.Key); s.Art != "" {
+		t.Fatal("art before it is made")
+	}
+	if n := l.Art(context.Background()); n != 1 {
+		t.Fatal(n)
+	}
+	s, _ := l.Show(si.Key)
+	if b, err := os.ReadFile(s.Art); err != nil || len(b) == 0 || s.ArtOf != f.URL+"/art.jpg" {
+		t.Fatalf("%+v %v", s, err)
+	}
+	if n := l.Art(context.Background()); n != 0 {
+		t.Errorf("made again: %d", n)
+	}
+	l.mu.Lock()
+	c := *l.find(si.Key).c
+	c.Image = f.URL + "/art.jpg?v=2" // the feed's new cover
+	l.find(si.Key).setCache(&c)
+	l.mu.Unlock()
+	if n := l.Art(context.Background()); n != 1 {
+		t.Errorf("new cover: %d", n)
+	}
+	l.DL.Stop()
+	if s, _ := open(t, dir).Show(si.Key); s.ArtOf != f.URL+"/art.jpg?v=2" { // kept with the feed
+		t.Errorf("reopened: %+v", s)
+	}
+	l = open(t, dir)
+	l.Unsubscribe(si.Key)
+	if _, err := os.Stat(s.Art); !os.IsNotExist(err) {
+		t.Errorf("art left: %v", err)
 	}
 }

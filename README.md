@@ -20,13 +20,13 @@ Podcasts then has a row in **Streaming**.
 Open **Streaming → Podcasts**. It turns on and shows its menu:
 
 - **New Episodes:** the newest episodes of all your shows.
-- **Shows:** your subscriptions, A to Z. A show lists its newest 500 episodes, newest first, with **Show Options** and **From the Beginning** at the top. **From the Beginning** lists every episode the feed has, oldest first. A show with more than 500 reads its whole feed the first time, and **Update from the Feed** reads it again.
+- **Shows:** your subscriptions, A to Z, each with its cover (Q2 Pod 1.7.3 or later). A show lists its newest 500 episodes, newest first, with **Show Options** and **From the Beginning** at the top. **From the Beginning** lists every episode the feed has, oldest first. A show with more than 500 reads its whole feed the first time, and **Update from the Feed** reads it again.
 - **Downloaded:** every episode on the Q2.
 - **Downloads:** what is downloading or waiting, while anything is.
 - **Sleep Timer:** 15, 30 or 45 minutes, 1 hour, or End of Episode, then playback pauses. Q2 Pod keeps the timer, so it carries on after Podcasts turns itself off. The row shows on Q2 Pod builds that have sleep timers (they list `sleep` in `/tmp/q2-addon.caps`).
 - **Search Podcasts:** type a show's name to search Apple's podcast directory. You can also type a feed's address, a podcast's web page or an Apple Podcasts link. A result shows its episodes and **Subscribe**.
 - **Add from Your Phone:** a QR code to scan. It opens a page on your phone where you can paste any feed's address, including private and paid feeds, search, see and download episodes, and import or export OPML.
-- **Refresh All** fetches every feed again. Feeds also update when Podcasts starts and every hour while it runs.
+- **Refresh All** fetches every feed again. Feeds also update when Podcasts starts, every hour while it runs, and when you open Podcasts again while it's still running (feeds not updated in the last 10 minutes).
 - **Turn Off Podcasts.** Unused for 15 minutes with nothing to download, it turns itself off.
 
 **Episodes.** Press one to download it. The row shows its progress, and pressing it again cancels. Once it's downloaded, pressing it plays it, and play continues into the show's later episodes. Hold **Play/Pause** on a downloaded episode, then hold it again, to delete it.
@@ -39,10 +39,11 @@ Downloaded episodes are also in **Library → Podcasts**, which works without Wi
 
 ## Files
 
-Everything on the card besides the app is kept over updates and removal:
+An update keeps all of these. **Remove** in the App Store deletes the whole `.podcasts` folder, so your subscriptions, the phone page's key and PIN, and any downloads waiting go with it; export your subscriptions as OPML on the phone page first if you want them back later. Downloaded episodes in `Podcasts` stay either way.
 
 - `.podcasts/subscriptions.opml`: your shows, in OPML any podcast app imports. Edit it by hand with Podcasts off if you like.
 - `.podcasts/config.json`: the phone page's key and PIN (delete them for new ones), and `idle_minutes` (0: never turn off by itself).
+- `.podcasts/art/`: each show's cover, small, for the Shows list.
 - `.podcasts/feeds/`, `.podcasts/queue.json`, `.podcasts/partial/`: each feed as last fetched (and, for a show whose From the Beginning was opened, its whole feed, oldest first, in `<key>.all`), the downloads waiting, and unfinished downloads.
 - `Podcasts/<Show>/2024-10-07 - Episode Title.mp3`: the episodes. The date first keeps a show's folder in order.
 

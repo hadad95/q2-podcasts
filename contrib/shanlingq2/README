@@ -48,6 +48,14 @@ Home's Rockbox row, an Apps update or remove, and USB storage (after which it st
       in the last 5 minutes), version
   /tmp/q2-podcasts.sock
       datagrams: q quits
+  /tmp/q2-podcasts.open
+      Q2 Pod's note of each opening of the page (time_now_ms): a new one fetches the feeds older
+      than 10 minutes, unless a refresh of them all runs
+  /tmp/q2-podcasts.art/<key>.jpg
+      with the caps word art: the Shows rows' covers, key the FNV-1a 32 of the row's uri, a tab and
+      its context (show, <show key>), 8 hex digits. Each is the show's .podcasts/art/<key>.jpg,
+      64 px, made from the feed's image after the feeds update (and again when it changes) and
+      copied here once a run; the folder goes when the app ends
   /tmp/q2-podcasts.browse.sock
       Q2SPOT/1 (q2-pod's docs/librespot.md) for the Q2's page, below
   port 8100 (the next free one if taken)
