@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -23,10 +24,10 @@ import (
 // A row's position is the op a held Play/Pause sends. A reply whose message is "refresh" is asked
 // again every 2 s while it is on screen, which is how progress moves.
 //
-// Ops: menu; shows [cursor]; show <key> [cursor]; opts <key>; latest [cursor]; downloaded [cursor];
-// downloads; search <term>; preview <key> [cursor]. Actions: get, cancel <key:eid>; del:<key>:<eid> (held twice);
-// sub, refresh1, auto, getlatest, wipe (twice), unsub (twice) <key>; refresh; retryall; cancelall;
-// stop.
+// Ops: menu; shows [cursor]; show <key> [cursor]; begin <key> [cursor]; opts <key>; latest [cursor];
+// downloaded [cursor]; downloads; search <term>; preview <key> [cursor]. Actions: get, cancel
+// <key:eid>; del:<key>:<eid> (held twice); sub, refresh1, auto, getlatest, wipe (twice), unsub
+// (twice), beginread <key>; refresh; retryall; cancelall; stop.
 
 const (
 	pageSize  = 40               // episodes a level shows before More…
@@ -179,20 +180,26 @@ func cursor(req q2spot.Request, skip int) int {
 
 // page is eps[off:] up to pageSize as rows, and the cursor for More….
 func (a *app) page(eps []library.EpisodeInfo, off int, withShow bool) ([]q2spot.Row, string) {
-	var rows []q2spot.Row
-	places := a.places()
 	end := min(off+pageSize, len(eps))
-	for i := off; i < end; i++ {
-		at := 0
-		if eps[i].OnCard {
-			at = places[placeKey(eps[i].Path)]
-		}
-		rows = append(rows, episodeRow(eps[i], withShow, at))
-	}
+	rows := a.epRows(eps[min(off, end):end], withShow)
 	if end < len(eps) {
 		return rows, strconv.Itoa(end)
 	}
 	return rows, ""
+}
+
+// epRows is episodes' rows, each with Q2 Pod's place in it.
+func (a *app) epRows(eps []library.EpisodeInfo, withShow bool) []q2spot.Row {
+	var rows []q2spot.Row
+	places := a.places()
+	for _, e := range eps {
+		at := 0
+		if e.OnCard {
+			at = places[placeKey(e.Path)]
+		}
+		rows = append(rows, episodeRow(e, withShow, at))
+	}
+	return rows
 }
 
 // moving is whether any of eps is downloading or waiting to, so its level is asked again.
@@ -242,6 +249,7 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 		if !a.confirm("del:" + id) {
 			return ok("Hold again to delete it from the Q2")
 		}
+		a.lib.Pin(k, eid) // one From the Beginning lists that an older version downloaded
 		if err := a.lib.Delete(k, eid); err != nil {
 			return q2spot.Fail(q2spot.Error, say(err))
 		}
@@ -252,6 +260,7 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 		var rows []q2spot.Row
 		for _, op := range []string{"menu", "shows", "show", "opts", "latest", "downloaded", "downloads", "search",
 			"preview", "get", "cancel", "del", "sub", "refresh", "refresh1", "auto", "getlatest", "wipe", "unsub",
+			"begin", "beginread",
 			"retryall", "cancelall", "stop", "sleep", "setsleep"} {
 			rows = append(rows, q2spot.Row{Kind: "op", URI: op})
 		}
@@ -288,9 +297,12 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 		return a.search(strings.TrimSpace(key), cursor(req, 1))
 	case "preview":
 		return a.preview(key, cursor(req, 1))
+	case "begin":
+		return a.begin(key, cursor(req, 1))
 
 	case "get":
 		k, eid, _ := strings.Cut(key, ":")
+		a.lib.Pin(k, eid) // one of From the Beginning's: kept with the show from now on
 		msg, err := a.lib.DL.Queue(k, eid)
 		if err != nil {
 			return q2spot.Fail(q2spot.Unavailable, say(err))
@@ -350,6 +362,12 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 			return q2spot.Fail(q2spot.Error, say(err))
 		}
 		return ok("Unsubscribed")
+	case "beginread":
+		a.lib.ForgetAll(key)
+		a.mu.Lock()
+		delete(a.loads, "all:"+key) // a read that ended: begin's next look starts another
+		a.mu.Unlock()
+		return ok("Reading the whole feed again")
 	case "retryall":
 		return ok("Trying " + plural(a.lib.DL.RetryFailed(), "download") + " again")
 	case "cancelall":
@@ -517,6 +535,9 @@ func (a *app) show(key string, off int) q2spot.Reply {
 	var rows []q2spot.Row
 	if off == 0 {
 		rows = append(rows, list("opts", key, "Show Options", "Update, auto-download, unsubscribe"))
+		if len(eps) > 0 {
+			rows = append(rows, list("begin", key, "From the Beginning", "The oldest episode first"))
+		}
 		if !si.Fetched && si.Refreshing {
 			return live(append(rows, info("Loading…", library.Host(si.URL))), "", true)
 		}
@@ -529,6 +550,74 @@ func (a *app) show(key string, off int) q2spot.Reply {
 	}
 	more, next := a.page(eps, off, false)
 	return live(append(rows, more...), next, si.Refreshing || moving(eps))
+}
+
+// begin is From the Beginning: a show's episodes oldest first, 40 a page. A show whose feed is
+// longer than its cache keeps has it read whole the first time (Loading… until then).
+func (a *app) begin(key string, off int) q2spot.Reply {
+	if _, found := a.lib.Show(key); !found {
+		return q2spot.Reply{Rows: []q2spot.Row{info("Not subscribed", "Press Return")}}
+	}
+	ar, err := a.lib.Archive(key, off, pageSize)
+	// A read that ended without leaving the file (it ended unseen, then Update from the Feed or an
+	// unsubscribe took the file) is forgotten by the first try, and the second starts another.
+	for try := 0; errors.Is(err, library.ErrNotRead) && try < 2; try++ {
+		var done bool
+		if err, done = a.readAll(key); !done {
+			return live([]q2spot.Row{info("Loading…", "Reading the whole feed")}, "", true)
+		}
+		if err == nil {
+			ar, err = a.lib.Archive(key, off, pageSize)
+		}
+	}
+	if err != nil {
+		return q2spot.Fail(q2spot.Error, say(err))
+	}
+	var rows []q2spot.Row
+	if off == 0 {
+		if ar.Total == 0 {
+			rows = append(rows, info("No episodes", "The feed has no audio episodes"))
+		}
+		if ar.Partial {
+			rows = append(rows, info("Only part of the feed was read", "Its oldest episodes are missing"))
+		}
+		if ar.First > 1 {
+			rows = append(rows, info(fmt.Sprintf("The feed starts at episode %d", ar.First), "Earlier ones aren't in it"))
+		}
+		if !ar.Read.IsZero() {
+			rows = append(rows, act("beginread", key, "Update from the Feed", "Read "+ago(ar.Read)))
+		}
+	}
+	next := ""
+	if ar.Next > 0 {
+		next = strconv.Itoa(ar.Next)
+	}
+	return live(append(rows, a.epRows(ar.Episodes, false)...), next, moving(ar.Episodes))
+}
+
+// readAll starts reading a show's whole feed (library.ReadAll) once; done when that has ended. Done
+// is reported once and forgotten: the next look reads the file, or tries again after a failure.
+func (a *app) readAll(key string) (error, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	what := "all:" + key
+	l := a.loads[what]
+	if l == nil {
+		l = &load{at: time.Now()}
+		a.loads[what] = l
+		go func() {
+			ctx, cancel := context.WithTimeout(a.ctx, 3*time.Minute)
+			defer cancel()
+			err := a.lib.ReadAll(ctx, key)
+			a.mu.Lock()
+			l.err, l.done, l.at = err, true, time.Now()
+			a.mu.Unlock()
+		}()
+	}
+	if l.done {
+		delete(a.loads, what)
+	}
+	return l.err, l.done
 }
 
 func (a *app) showOpts(key string) q2spot.Reply {

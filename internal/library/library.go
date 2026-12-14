@@ -35,7 +35,7 @@ import (
 )
 
 const (
-	MaxEpisodes = 500      // kept a show, newest first; older ones the feed still lists are dropped
+	MaxEpisodes = 500      // kept a show, newest first; older ones are dropped but for those in Kept
 	MaxFeed     = 32 << 20 // bytes of a feed read; a longer one keeps the episodes read by then
 	autoMax     = 3        // new episodes one refresh downloads by itself
 )
@@ -68,13 +68,18 @@ type cache struct {
 	// Also is the other addresses the feed is known at: where a fetch ended up after redirects,
 	// where the show was before its feed moved, and a show's merged into it (dedupe).
 	Also []string `json:"also,omitempty"`
+	// Kept is the episodes older than Episodes' that are on the card or asked for (one from From
+	// the Beginning, or one that aged out of the newest MaxEpisodes), so they stay found.
+	Kept    []feed.Episode `json:"kept,omitempty"`
+	Total   int            `json:"total,omitempty"`   // episodes the feed listed when last read
+	Partial bool           `json:"partial,omitempty"` // and that read was cut short
 }
 
 type show struct {
 	Show
 	c     *cache            // nil until fetched once
 	names map[string]string // episode id: its file's name
-	index map[string]int    // episode id: its place in c.Episodes
+	index map[string]int    // episode id: its place in c.Episodes, then in c.Kept after them (at)
 	busy  bool              // a refresh under way
 }
 
@@ -85,12 +90,21 @@ func (s *show) setCache(c *cache) {
 		old = c.Names
 	}
 	s.c = c
-	s.names = fileNames(c.Episodes, old)
+	all := append(c.Episodes[:len(c.Episodes):len(c.Episodes)], c.Kept...)
+	s.names = fileNames(all, old)
 	c.Names = s.names
-	s.index = make(map[string]int, len(c.Episodes))
-	for i, e := range c.Episodes {
+	s.index = make(map[string]int, len(all))
+	for i, e := range all {
 		s.index[EpisodeID(e.GUID)] = i
 	}
+}
+
+// at is the episode at index place i.
+func (s *show) at(i int) feed.Episode {
+	if i < len(s.c.Episodes) {
+		return s.c.Episodes[i]
+	}
+	return s.c.Kept[i-len(s.c.Episodes)]
 }
 
 type Library struct {
@@ -104,6 +118,7 @@ type Library struct {
 	covers    covers
 	retagging atomic.Bool
 	merged    map[string]string // Open's merges, a dropped show's key: the kept one's, for the queue
+	reading   atomic.Int32      // whole feeds being read (ReadAll)
 }
 
 // ShowInfo is a show as the pages show it.
@@ -339,6 +354,16 @@ func (l *Library) mergeInto(keep, drop *show) merge {
 				keep.c.Also = also(keep.c.Also, u)
 			}
 		}
+		if drop.c != nil && drop.c != keep.c { // its older episodes on the card or asked for, too
+			c := *keep.c
+			for _, e := range drop.c.Kept {
+				if _, ok := keep.index[EpisodeID(e.GUID)]; !ok {
+					c.Kept = append(c.Kept[:len(c.Kept):len(c.Kept)], e)
+				}
+			}
+			sort.SliceStable(c.Kept, func(i, j int) bool { return c.Kept[i].Date.After(c.Kept[j].Date) })
+			keep.setCache(&c)
+		}
 		m.cache, _ = json.Marshal(keep.c)
 	}
 	l.moveFiles(drop.Folder, keep.Folder)
@@ -389,6 +414,7 @@ func (l *Library) moveFiles(from, to string) {
 func (l *Library) settle(merges []merge) {
 	for _, m := range merges {
 		os.Remove(l.cachePath(m.from))
+		os.Remove(l.allPath(m.from))
 		if m.cache != nil {
 			l.saveCache(m.to, m.cache)
 		}
@@ -551,7 +577,7 @@ func (l *Library) mark(eps []EpisodeInfo) []EpisodeInfo {
 	return eps
 }
 
-// Episodes is a show's episodes, newest first.
+// Episodes is a show's episodes, newest first: the newest MaxEpisodes, then the older ones kept.
 func (l *Library) Episodes(key string) ([]EpisodeInfo, error) {
 	l.mu.Lock()
 	s := l.find(key)
@@ -561,8 +587,11 @@ func (l *Library) Episodes(key string) ([]EpisodeInfo, error) {
 	}
 	var out []EpisodeInfo
 	if s.c != nil {
-		out = make([]EpisodeInfo, 0, len(s.c.Episodes))
+		out = make([]EpisodeInfo, 0, len(s.c.Episodes)+len(s.c.Kept))
 		for _, e := range s.c.Episodes {
+			out = append(out, l.episode(s, e))
+		}
+		for _, e := range s.c.Kept {
 			out = append(out, l.episode(s, e))
 		}
 	}
@@ -583,7 +612,7 @@ func (l *Library) Episode(key, eid string) (EpisodeInfo, error) {
 		l.mu.Unlock()
 		return EpisodeInfo{}, ErrNoEpisode
 	}
-	e := l.episode(s, s.c.Episodes[i])
+	e := l.episode(s, s.at(i))
 	l.mu.Unlock()
 	return l.mark([]EpisodeInfo{e})[0], nil
 }
@@ -600,7 +629,7 @@ func (l *Library) source(key, eid string) (string, error) {
 	if !ok {
 		return "", ErrNoEpisode
 	}
-	return s.c.Episodes[i].URL, nil
+	return s.at(i).URL, nil
 }
 
 // Latest is the newest n episodes of all the shows.
@@ -647,7 +676,7 @@ func (l *Library) Downloaded() ([]EpisodeInfo, int64) {
 		}
 		for eid, name := range s.names {
 			if f, ok := on[s.Folder][strings.ToLower(name)]; ok {
-				out = append(out, l.episode(s, s.c.Episodes[s.index[eid]]))
+				out = append(out, l.episode(s, s.at(s.index[eid])))
 				files = append(files, f)
 			}
 		}
@@ -717,6 +746,7 @@ type Fetched struct {
 	Feed           *feed.Feed
 	URL            string // the feed's, after discovery
 	Final          string // where its redirects ended, when not at URL
+	Partial        bool   // cut short (a dropped connection, MaxFeed): the episodes read stand
 	ETag, Modified string
 	unchanged      bool
 }
@@ -795,7 +825,7 @@ func (l *Library) fetch(ctx context.Context, u, etag, modified string, discoverO
 	cut := &cutShort{r: io.LimitReader(resp.Body, MaxFeed)}
 	f, err := feed.Parse(io.TeeReader(cut, &capped{&head, 256 << 10}))
 	if cut.err != nil || cut.n >= MaxFeed { // the episodes read stand; the next fetch is in full
-		out.ETag, out.Modified = "", ""
+		out.ETag, out.Modified, out.Partial = "", "", true
 	}
 	if errors.Is(err, feed.ErrNotFeed) && discoverOK {
 		if next := discover(head.Bytes(), resp.Request.URL); next != "" && next != u {
@@ -888,13 +918,13 @@ func (l *Library) Subscribe(ctx context.Context, raw string) (ShowInfo, error) {
 	return l.Adopt(r), nil
 }
 
-func cacheOf(f *feed.Feed, etag, modified string) *cache {
-	eps := f.Episodes
+func cacheOf(r *Fetched) *cache {
+	f, eps := r.Feed, r.Feed.Episodes
 	if len(eps) > MaxEpisodes {
 		eps = append([]feed.Episode(nil), eps[:MaxEpisodes]...) // the rest let go
 	}
 	return &cache{Title: f.Title, Author: f.Author, Image: f.Image, Episodes: eps,
-		ETag: etag, Modified: modified, Checked: time.Now()}
+		ETag: r.ETag, Modified: r.Modified, Checked: time.Now(), Total: len(f.Episodes), Partial: r.Partial}
 }
 
 // Adopt subscribes to a feed already fetched (Preview's). Already subscribed (match), at its
@@ -920,7 +950,7 @@ func (l *Library) Adopt(r *Fetched) ShowInfo {
 	}
 	s := &show{Show: Show{Key: key, URL: u, Title: title}}
 	s.Folder = l.folderFor(title, key)
-	c := cacheOf(f, r.ETag, r.Modified)
+	c := cacheOf(r)
 	if r.Final != "" {
 		c.Also = also(nil, r.Final)
 	}
@@ -986,6 +1016,7 @@ func (l *Library) Unsubscribe(key string) error {
 	l.mu.Unlock()
 	l.DL.CancelShow(key)
 	os.Remove(l.cachePath(key))
+	os.Remove(l.allPath(key))
 	log.Printf("unsubscribed from %s", title)
 	return err
 }
@@ -1036,9 +1067,10 @@ func (l *Library) refresh(ctx context.Context, key string, full bool) error {
 		l.mu.Unlock()
 		return ErrNoShow
 	}
+	cur := s.c // as it is now: a download from From the Beginning, or a merge, may have added to it
 	c := &cache{}
-	if prev != nil {
-		*c = *prev
+	if cur != nil {
+		*c = *cur
 	}
 	var fresh []string
 	switch {
@@ -1051,11 +1083,14 @@ func (l *Library) refresh(ctx context.Context, key string, full bool) error {
 	case r.unchanged:
 		c.Checked, c.Err = time.Now(), ""
 	default:
-		nc := cacheOf(r.Feed, r.ETag, r.Modified)
-		if prev != nil {
-			renamed(prev.Episodes, nc.Episodes)
-			known := make(map[string]bool, len(prev.Episodes))
-			for _, e := range prev.Episodes {
+		nc := cacheOf(r)
+		if cur != nil {
+			renamed(cur.Episodes, nc.Episodes)
+			known := make(map[string]bool, len(cur.Episodes)+len(cur.Kept))
+			for _, e := range cur.Episodes {
+				known[e.GUID] = true
+			}
+			for _, e := range cur.Kept { // never new: From the Beginning's are never downloaded by themselves
 				known[e.GUID] = true
 			}
 			seen := make(map[string]bool, len(nc.Episodes))
@@ -1065,17 +1100,16 @@ func (l *Library) refresh(ctx context.Context, key string, full bool) error {
 					fresh = append(fresh, EpisodeID(e.GUID))
 				}
 			}
-			for _, e := range prev.Episodes { // ones the feed has dropped, kept
+			for _, e := range cur.Episodes { // ones the feed has dropped, kept
 				if !seen[e.GUID] && len(nc.Episodes) < MaxEpisodes {
 					nc.Episodes = append(nc.Episodes, e)
 				}
 			}
 			sort.SliceStable(nc.Episodes, func(i, j int) bool { return nc.Episodes[i].Date.After(nc.Episodes[j].Date) })
+			nc.Kept = l.keep(s, cur, nc, r.Feed.Episodes)
+			nc.Also = cur.Also
 		}
 		c = nc
-		if s.c != nil { // as it is now: a merge since the fetch began may have added to it
-			c.Also = s.c.Also
-		}
 		if r.Final != "" {
 			c.Also = also(c.Also, r.Final)
 		}
@@ -1121,6 +1155,49 @@ func (l *Library) refresh(ctx context.Context, key string, full bool) error {
 		}
 	}
 	return err
+}
+
+// keep is a refresh's cache.Kept: of the episodes the show had (cur's, kept ones too), those not
+// among nc's that are on the card or asked for, with the address the feed lists them at now when
+// it does (a paid feed's links expire). Under l.mu, as the queue is looked at before the folder:
+// a download that lands meanwhile is seen in one or the other.
+func (l *Library) keep(s *show, cur, nc *cache, listed []feed.Episode) []feed.Episode {
+	in := make(map[string]bool, len(nc.Episodes))
+	for _, e := range nc.Episodes {
+		in[e.GUID] = true
+	}
+	var out []feed.Episode
+	var on map[string]os.DirEntry
+	for _, e := range append(cur.Episodes[:len(cur.Episodes):len(cur.Episodes)], cur.Kept...) {
+		if in[e.GUID] {
+			continue
+		}
+		in[e.GUID] = true
+		eid := EpisodeID(e.GUID)
+		held := l.DL != nil && l.DL.Job(s.Key, eid) != nil
+		if !held && s.names[eid] != "" {
+			if on == nil {
+				on = l.onCard(s.Folder)
+			}
+			_, held = on[strings.ToLower(s.names[eid])]
+		}
+		if held {
+			out = append(out, e)
+		}
+	}
+	if len(out) > 0 {
+		now := make(map[string]feed.Episode, len(listed))
+		for _, e := range listed {
+			now[e.GUID] = e
+		}
+		for i, e := range out {
+			if f, ok := now[e.GUID]; ok {
+				out[i] = f
+			}
+		}
+		sort.SliceStable(out, func(i, j int) bool { return out[i].Date.After(out[j].Date) })
+	}
+	return out
 }
 
 // renamed gives an episode the id it had when a version before named it differently (by its whole

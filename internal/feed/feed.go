@@ -39,6 +39,7 @@ type Episode struct {
 	Type     string    `json:"type,omitempty"`
 	Length   int64     `json:"length,omitempty"` // bytes, as the feed claims; often wrong
 	Image    string    `json:"image,omitempty"`  // its own art (itunes:image), when it has one
+	Number   int       `json:"n,omitempty"`      // its number in the show (itunes:episode); 0 none
 }
 
 var ErrNotFeed = errors.New("feed: not an RSS or Atom feed")
@@ -230,6 +231,8 @@ func item(d *xml.Decoder, atom bool) (Episode, error) {
 				}
 			case name == "duration" && itunes(t.Name):
 				ep.Duration = Duration(text(d))
+			case name == "episode" && itunes(t.Name):
+				ep.Number, _ = strconv.Atoi(text(d))
 			case name == "image" && itunes(t.Name):
 				ep.Image = attr(t, "href")
 				d.Skip()

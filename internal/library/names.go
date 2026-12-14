@@ -75,25 +75,40 @@ func fileNames(eps []feed.Episode, old map[string]string) map[string]string {
 		if _, ok := names[EpisodeID(e.GUID)]; ok {
 			continue
 		}
-		ext := feed.Ext(e.Type, e.URL)
-		prefix := ""
-		if !e.Date.IsZero() {
-			prefix = e.Date.Format("2006-01-02") + " - " // the publisher's own date, its offset kept
-		}
-		base[i] = prefix + Safe(e.Title, MaxFile-len(prefix)-len(ext)-9) + ext
+		base[i] = baseName(e)
 		count[strings.ToLower(base[i])]++
 	}
 	for i, e := range eps {
-		name := base[i]
-		if name == "" {
+		if base[i] == "" {
 			continue
 		}
-		eid := EpisodeID(e.GUID)
-		if count[strings.ToLower(name)] > 1 || taken[strings.ToLower(name)] {
-			ext := feed.Ext(e.Type, e.URL)
-			name = strings.TrimSuffix(name, ext) + " [" + eid[:6] + "]" + ext
-		}
-		names[eid] = name
+		names[EpisodeID(e.GUID)] = withID(e, base[i], count[strings.ToLower(base[i])] > 1 || taken[strings.ToLower(base[i])])
 	}
 	return names
+}
+
+// baseName is an episode's file name before any clash: its date, its title and its extension.
+func baseName(e feed.Episode) string {
+	ext := feed.Ext(e.Type, e.URL)
+	prefix := ""
+	if !e.Date.IsZero() {
+		prefix = e.Date.Format("2006-01-02") + " - " // the publisher's own date, its offset kept
+	}
+	return prefix + Safe(e.Title, MaxFile-len(prefix)-len(ext)-9) + ext
+}
+
+// withID is name with the episode's id before the extension, when clash.
+func withID(e feed.Episode, name string, clash bool) string {
+	if !clash {
+		return name
+	}
+	ext := feed.Ext(e.Type, e.URL)
+	return strings.TrimSuffix(name, ext) + " [" + EpisodeID(e.GUID)[:6] + "]" + ext
+}
+
+// nameFor is the name fileNames gives e as the one newcomer to a show whose files have names, by
+// lower-case name, in taken: From the Beginning's episode before it is pinned.
+func nameFor(e feed.Episode, taken map[string]bool) string {
+	n := baseName(e)
+	return withID(e, n, taken[strings.ToLower(n)])
 }

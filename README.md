@@ -20,7 +20,7 @@ Podcasts then has a row in **Streaming**.
 Open **Streaming → Podcasts**. It turns on and shows its menu:
 
 - **New Episodes:** the newest episodes of all your shows.
-- **Shows:** your subscriptions, A to Z. A show lists its episodes newest first, with **Show Options** at the top.
+- **Shows:** your subscriptions, A to Z. A show lists its newest 500 episodes, newest first, with **Show Options** and **From the Beginning** at the top. **From the Beginning** lists every episode the feed has, oldest first. A show with more than 500 reads its whole feed the first time, and **Update from the Feed** reads it again.
 - **Downloaded:** every episode on the Q2.
 - **Downloads:** what is downloading or waiting, while anything is.
 - **Sleep Timer:** 15, 30 or 45 minutes, 1 hour, or End of Episode, then playback pauses. Q2 Pod keeps the timer, so it carries on after Podcasts turns itself off. The row shows on Q2 Pod builds that have sleep timers (they list `sleep` in `/tmp/q2-addon.caps`).
@@ -43,7 +43,7 @@ Everything on the card besides the app is kept over updates and removal:
 
 - `.podcasts/subscriptions.opml`: your shows, in OPML any podcast app imports. Edit it by hand with Podcasts off if you like.
 - `.podcasts/config.json`: the phone page's key and PIN (delete them for new ones), and `idle_minutes` (0: never turn off by itself).
-- `.podcasts/feeds/`, `.podcasts/queue.json`, `.podcasts/partial/`: each feed as last fetched, the downloads waiting, and unfinished downloads.
+- `.podcasts/feeds/`, `.podcasts/queue.json`, `.podcasts/partial/`: each feed as last fetched (and, for a show whose From the Beginning was opened, its whole feed, oldest first, in `<key>.all`), the downloads waiting, and unfinished downloads.
 - `Podcasts/<Show>/2024-10-07 - Episode Title.mp3`: the episodes. The date first keeps a show's folder in order.
 
 ## Limits

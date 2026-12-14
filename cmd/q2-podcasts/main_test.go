@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -210,13 +211,15 @@ func TestQ2Page(t *testing.T) {
 		t.Fatalf("sub %+v", r)
 	}
 
-	// Subscribed, the preview is the show's page: options, then the newest 40 and More….
+	// Subscribed, the preview is the show's page: options, From the Beginning, then the newest 40
+	// and More….
 	page := spot(t, a, "preview", key)
-	if page.rows[0][2] != "Show Options" || page.rows[0][1] != "opts" || len(page.rows) != 41 || page.cursor != "40" {
+	if page.rows[0][2] != "Show Options" || page.rows[0][1] != "opts" || page.rows[1][1] != "begin" ||
+		len(page.rows) != 42 || page.cursor != "40" {
 		t.Fatalf("show page %d rows, cursor %q: %q", len(page.rows), page.cursor, titles(page)[:3])
 	}
 	showKey := page.rows[0][4]
-	ep := page.rows[1]
+	ep := page.rows[2]
 	if ep[0] != "action" || ep[1] != "get" || ep[2] != "Episode 45" || !strings.HasPrefix(ep[3], "15 Feb · 7 hr 30 min · Download") &&
 		!strings.HasPrefix(ep[3], "15 Feb 2024 · 7 hr 30 min · Download") {
 		t.Fatalf("episode row %q", ep)
@@ -230,8 +233,8 @@ func TestQ2Page(t *testing.T) {
 		t.Fatalf("get %+v", r)
 	}
 	page = until(t, "the download", func() answer { return spot(t, a, "show", showKey) },
-		func(r answer) bool { return r.rows[1][0] == "local" })
-	local := page.rows[1]
+		func(r answer) bool { return r.rows[2][0] == "local" })
+	local := page.rows[2]
 	want := filepath.Join(card, "Podcasts", "Night Shift", "2024-02-15 - Episode 45.mp3")
 	if local[1] != want || local[4] != "album" || !strings.HasPrefix(local[5], "del:") || !strings.HasSuffix(local[3], "Downloaded") {
 		t.Fatalf("local row %q", local)
@@ -250,7 +253,7 @@ func TestQ2Page(t *testing.T) {
 	binary.LittleEndian.PutUint32(ring[8:], placeKey(want))
 	binary.LittleEndian.PutUint32(ring[12:], 600)
 	os.WriteFile(a.opts.resume, ring, 0o644)
-	if r := spot(t, a, "show", showKey).rows[1]; r[1] != want || r[3] != "15 Feb 2024 · 7 hr 20 min left" {
+	if r := spot(t, a, "show", showKey).rows[2]; r[1] != want || r[3] != "15 Feb 2024 · 7 hr 20 min left" {
 		t.Fatalf("played row %q", r)
 	}
 
@@ -329,6 +332,58 @@ func TestManyShows(t *testing.T) {
 	// Q2 Pod before 1.4.2 sent every earlier cursor too: the last counts.
 	if r := spot(t, a, "shows", "50", "100"); len(r.rows) != 20 || r.rows[0][2] != "Show 100" {
 		t.Fatalf("old cursors: %q", titles(r))
+	}
+}
+
+// From the Beginning (issue 2): a show longer than the cache keeps has its whole feed read first,
+// then lists its first episode first; one pressed downloads and plays as the newest do.
+func TestFromTheBeginningPage(t *testing.T) {
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/feed.xml", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<rss><channel><title>Long Run</title>`)
+		for i := 600; i >= 1; i-- {
+			fmt.Fprintf(w, `<item><title>Episode %d</title><guid>e%d</guid><pubDate>%s</pubDate><enclosure url="%s/a/%d.mp3" type="audio/mpeg"/></item>`,
+				i, i, time.Date(2010, 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, i).Format(time.RFC1123Z), srv.URL, i)
+		}
+		fmt.Fprint(w, `</channel></rss>`)
+	})
+	mux.HandleFunc("/a/", func(w http.ResponseWriter, r *http.Request) { w.Write(bytes.Repeat([]byte{0xff}, 4096)) })
+	srv = httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	a, _ := startApp(t)
+	si, err := a.lib.Subscribe(context.Background(), srv.URL+"/feed.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := spot(t, a, "show", si.Key); r.rows[1][2] != "From the Beginning" || r.rows[2][2] != "Episode 600" {
+		t.Fatalf("show %q", titles(r)[:3])
+	}
+	first := spot(t, a, "begin", si.Key)
+	if first.message != "refresh" || first.rows[0][2] != "Loading…" {
+		t.Fatalf("first look %+v", first)
+	}
+	b := until(t, "the whole feed", func() answer { return spot(t, a, "begin", si.Key) },
+		func(r answer) bool { return r.message != "refresh" })
+	if b.rows[0][1] != "beginread" || b.rows[1][2] != "Episode 1" || len(b.rows) != 41 || b.cursor != "40" {
+		t.Fatalf("begin %q, cursor %q", titles(b)[:2], b.cursor)
+	}
+	if last := spot(t, a, "begin", si.Key, "560"); len(last.rows) != 40 || last.rows[39][2] != "Episode 600" || last.cursor != "" {
+		t.Fatalf("last page %q", titles(last))
+	}
+	if r := spot(t, a, "get", b.rows[1][4]); r.message != "Downloading" {
+		t.Fatalf("get %+v", r)
+	}
+	b = until(t, "episode 1", func() answer { return spot(t, a, "begin", si.Key) },
+		func(r answer) bool { return r.rows[1][0] == "local" })
+	if !strings.HasSuffix(b.rows[1][1], "2010-01-02 - Episode 1.mp3") || b.rows[1][4] != "album" {
+		t.Fatalf("local %q", b.rows[1])
+	}
+	if r := spot(t, a, "beginread", si.Key); r.message != "Reading the whole feed again" {
+		t.Fatalf("beginread %+v", r)
+	}
+	if r := spot(t, a, "begin", si.Key); len(r.rows) == 0 || r.rows[0][2] != "Loading…" {
+		t.Fatalf("after beginread %+v", r)
 	}
 }
 

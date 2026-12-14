@@ -274,7 +274,7 @@ func (a *app) run() {
 // working is whether something runs that standby would break: a feed being fetched, or a download
 // that can go ahead (Wi-Fi up).
 func (a *app) working() bool {
-	return a.lib.Refreshing() > 0 || a.lib.Retagging() || a.lib.DL.Busy() || a.lib.DL.Pending() && q2.LocalIP() != ""
+	return a.lib.Refreshing() > 0 || a.lib.ReadingAll() || a.lib.Retagging() || a.lib.DL.Busy() || a.lib.DL.Pending() && q2.LocalIP() != ""
 }
 
 // URL is the phone page's address, and with the key the one the QR code opens (signed in at

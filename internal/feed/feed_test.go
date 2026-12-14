@@ -25,6 +25,7 @@ const rss = `<?xml version="1.0" encoding="UTF-8"?>
     <guid isPermaLink="false">ep-1</guid>
     <pubDate>Mon, 07 Oct 2024 09:00:00 +0000</pubDate>
     <itunes:duration>1:02:03</itunes:duration>
+    <itunes:episode> 1 </itunes:episode>
     <itunes:image href="https://example.com/ep1.jpg"/>
     <enclosure url="https://cdn.example.com/ep1.mp3?src=rss" type="audio/mpeg" length="12345678"/>
     <description>notes &nbsp; &mdash; with HTML entities</description>
@@ -77,7 +78,7 @@ func TestRSS(t *testing.T) {
 		t.Fatalf("episodes %v", got)
 	}
 	e4, e3, e1 := f.Episodes[0], f.Episodes[1], f.Episodes[2]
-	if e1.Title != "Episode 1: Hello & welcome" || e1.Duration != 3723 || e1.Length != 12345678 || e1.Image != "https://example.com/ep1.jpg" ||
+	if e1.Title != "Episode 1: Hello & welcome" || e1.Duration != 3723 || e1.Number != 1 || e3.Number != 0 || e1.Length != 12345678 || e1.Image != "https://example.com/ep1.jpg" ||
 		e1.URL != "https://cdn.example.com/ep1.mp3?src=rss" || !e1.Date.Equal(time.Date(2024, 10, 7, 9, 0, 0, 0, time.UTC)) {
 		t.Errorf("episode 1: %+v", e1)
 	}

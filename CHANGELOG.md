@@ -2,7 +2,10 @@
 
 ## v1.7
 
-This version fixes the bugs reported in [m-d-e-v/q2-podcasts#1](https://github.com/m-d-e-v/q2-podcasts/issues/1).
+This version fixes the bugs reported in [m-d-e-v/q2-podcasts#1](https://github.com/m-d-e-v/q2-podcasts/issues/1) and adds From the Beginning ([m-d-e-v/q2-podcasts#2](https://github.com/m-d-e-v/q2-podcasts/issues/2)).
+
+- **From the Beginning:** a show's page has a **From the Beginning** row under **Show Options**. It lists the show's episodes oldest first, 40 to a page, back to the first episode the feed has. The normal list still stops at the newest 500. A show with more than 500 episodes reads its whole feed the first time you open the row, which shows **Loading…** meanwhile, and keeps it on the card. **Update from the Feed** reads it again. The list says when only part of the feed could be read, and when the feed starts after episode 1. Press an episode to download it: it stays with the show after updates and restarts, and Q2 Pod keeps your place in it. **Download New Episodes** never downloads older episodes.
+- **Older downloads:** a downloaded episode no longer drops out of its show and **Downloaded** when 500 newer episodes come after it.
 
 - **Shows:** the list shows every show. It stopped after 50 shows, around the letter H for a long list, though the menu counted them all. With Q2 Pod 1.5.9 or later, the whole list scrolls as one. Older Q2 Pod shows **More…** at the end of each 50. A list of more than 50 shows no longer updates by itself while shows load: open it again to see them.
 - **Duplicate shows:** importing a show you already have doesn't add it a second time, from the phone page, `podcasts.opml` or a search. Before, it did when the address was written another way (`http` for `https`, capitals, a trailing `/`) or the feed had moved since you subscribed. A show already in the list twice is merged into one when Podcasts starts or updates the feed. The copy with more downloaded episodes stays and takes the other's **Download New Episodes** setting, downloaded episodes and waiting downloads. A moved episode starts from the beginning in Q2 Pod.

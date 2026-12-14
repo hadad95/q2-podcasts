@@ -80,10 +80,21 @@ is "refresh" is asked again every 2 s while on screen.
       later take them all into one list (older ones show More…); one that fits says "refresh"
       while a show loads
   show <key> [cursor]
-      Show Options (opts <key>), then 40 episodes a page, newest first. An episode on the card is a
+      Show Options (opts <key>), From the Beginning (begin <key>) when it has episodes, then 40
+      episodes a page, newest first. An episode on the card is a
       local row: its path, context album (Q2 Pod plays the folder in name order, so on into the
       show's later episodes), position del:<key>:<eid>. Otherwise action get <key>:<eid>, or cancel
       while waiting or downloading
+  begin <key> [cursor]
+      From the Beginning: the show's episodes oldest first, 40 a page, rows as show's. A feed
+      longer than the 500 feeds/<key>.json keeps is read whole the first time (Loading...,
+      refresh) into feeds/<key>.all: a header line, then an episode a line, oldest first; a page
+      reads only its own lines. Episodes the feed added since come from the cache after them.
+      First rows: notes when the read was cut short or the feed starts after episode 1, and
+      beginread <key> (Update from the Feed), which reads it again. get on one of its episodes
+      first adds it to the cache's kept episodes (also those that aged out of the newest 500 while
+      on the card or queued), so it is found by its id and file name from then on; auto never
+      takes them
   opts <key>
       refresh1, auto, getlatest, wipe and unsub (each of the last two asks for a second press
       within 5 s: the first answers no message, and its row then reads Press Again to…), and
