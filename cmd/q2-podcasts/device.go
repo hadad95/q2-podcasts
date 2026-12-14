@@ -23,13 +23,14 @@ import (
 // A row's position is the op a held Play/Pause sends. A reply whose message is "refresh" is asked
 // again every 2 s while it is on screen, which is how progress moves.
 //
-// Ops: menu; shows; show <key> [cursor]; opts <key>; latest [cursor]; downloaded [cursor]; downloads;
-// search <term>; preview <key> [cursor]. Actions: get, cancel <key:eid>; del:<key>:<eid> (held twice);
+// Ops: menu; shows [cursor]; show <key> [cursor]; opts <key>; latest [cursor]; downloaded [cursor];
+// downloads; search <term>; preview <key> [cursor]. Actions: get, cancel <key:eid>; del:<key>:<eid> (held twice);
 // sub, refresh1, auto, getlatest, wipe (twice), unsub (twice) <key>; refresh; retryall; cancelall;
 // stop.
 
 const (
 	pageSize  = 40               // episodes a level shows before More…
+	showsPage = q2spot.MaxRows   // shows a reply holds: Q2 Pod takes 10 replies into one list
 	confirmIn = 5 * time.Second  // a second press within this confirms
 	loadsKeep = 10 * time.Minute // a fetched preview is kept this long
 )
@@ -262,7 +263,7 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 	case "setsleep":
 		return a.setSleep(key)
 	case "shows":
-		return a.shows()
+		return a.shows(cursor(req, 0))
 	case "show":
 		return a.show(key, cursor(req, 1))
 	case "opts":
@@ -332,18 +333,18 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 			return q2spot.Fail(q2spot.Unavailable, say(err))
 		}
 		return ok(msg)
-	case "wipe":
+	case "wipe": // the first press says nothing: its row then reads Press Again to Delete
 		if !a.confirm("wipe:" + key) {
-			return ok("Press again to delete this show's downloads")
+			return ok("")
 		}
 		n, freed, err := a.lib.DeleteAll(key)
 		if err != nil {
 			return q2spot.Fail(q2spot.Error, say(err))
 		}
 		return ok(join("Deleted "+plural(n, "episode"), size(freed)))
-	case "unsub":
+	case "unsub": // as wipe: the row reads Press Again to Unsubscribe
 		if !a.confirm("unsub:" + key) {
-			return ok("Press again to unsubscribe")
+			return ok("")
 		}
 		if err := a.lib.Unsubscribe(key); err != nil {
 			return q2spot.Fail(q2spot.Error, say(err))
@@ -460,14 +461,22 @@ func spaced(pin string) string {
 	return pin
 }
 
-func (a *app) shows() q2spot.Reply {
+// shows is the subscriptions from off, showsPage a page: a reply holds q2spot.MaxRows rows at most,
+// and the rest went missing. A list of more than a page says "pages", so Q2 Pod 1.5.9 and later
+// fetch every page into one list (older ones show More…); one that fits is asked again while a
+// show loads, as "pages" and "refresh" can't both be said.
+func (a *app) shows(off int) q2spot.Reply {
 	shows := a.lib.Shows()
 	if len(shows) == 0 {
 		return q2spot.Reply{Rows: []q2spot.Row{info("No shows yet", "Search, or add from your phone")}}
 	}
+	end, next := min(off+showsPage, len(shows)), ""
+	if end < len(shows) {
+		next = strconv.Itoa(end)
+	}
 	busy := false
 	var rows []q2spot.Row
-	for _, s := range shows {
+	for _, s := range shows[min(off, len(shows)):end] {
 		var sub string
 		switch {
 		case !s.Fetched && s.Refreshing:
@@ -492,6 +501,9 @@ func (a *app) shows() q2spot.Reply {
 			busy = busy || s.Refreshing
 		}
 		rows = append(rows, list("show", s.Key, s.Title, sub))
+	}
+	if off > 0 || next != "" {
+		return q2spot.Reply{Rows: rows, Cursor: next, Message: "pages"}
 	}
 	return live(rows, "", busy)
 }

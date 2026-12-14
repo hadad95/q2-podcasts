@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"q2-podcasts/internal/directory"
+	"q2-podcasts/internal/feed"
 	"q2-podcasts/internal/q2spot"
 )
 
@@ -282,7 +283,9 @@ func TestQ2Page(t *testing.T) {
 	if f := findRow(t, opts, "Feed"); f[3] != strings.TrimPrefix(srv.URL, "http://") { // the host: no paid feed's key
 		t.Errorf("feed row %q", f)
 	}
-	spot(t, a, "unsub", showKey)
+	if r := spot(t, a, "unsub", showKey); r.status != "ok" || r.message != "" { // the row says it, no toast
+		t.Fatalf("first unsub %+v", r)
+	}
 	if findRow(t, spot(t, a, "opts", showKey), "Press Again to Unsubscribe")[1] != "unsub" {
 		t.Fatal("not armed")
 	}
@@ -294,6 +297,38 @@ func TestQ2Page(t *testing.T) {
 	}
 	if r := spot(t, a, "nonsense"); r.status != "unsupported" {
 		t.Errorf("unknown op: %+v", r)
+	}
+}
+
+// More shows than a reply holds come in pages, every one of them (issue 1: the list ended at H).
+func TestManyShows(t *testing.T) {
+	srv := host(t)
+	a, _ := startApp(t)
+	var ols []feed.Outline
+	for i := 0; i < 120; i++ {
+		ols = append(ols, feed.Outline{Title: fmt.Sprintf("Show %03d", i), URL: fmt.Sprintf("%s/feed.xml?n=%d", srv.URL, i)})
+	}
+	if n := a.lib.Import(ols); n != 120 {
+		t.Fatal(n)
+	}
+	var all []string
+	r := spot(t, a, "shows")
+	for pages := 1; ; pages++ {
+		all = append(all, titles(r)...)
+		if r.cursor == "" {
+			break
+		}
+		if r.message != "pages" || pages > 10 {
+			t.Fatalf("page %d: %q, cursor %q", pages, r.message, r.cursor)
+		}
+		r = spot(t, a, "shows", r.cursor)
+	}
+	if len(all) != 120 || all[0] != "Show 000" || all[119] != "Show 119" {
+		t.Fatalf("%d shows: %q", len(all), all)
+	}
+	// Q2 Pod before 1.4.2 sent every earlier cursor too: the last counts.
+	if r := spot(t, a, "shows", "50", "100"); len(r.rows) != 20 || r.rows[0][2] != "Show 100" {
+		t.Fatalf("old cursors: %q", titles(r))
 	}
 }
 

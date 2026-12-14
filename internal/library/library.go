@@ -65,6 +65,9 @@ type cache struct {
 	Modified string            `json:"modified,omitempty"`
 	Checked  time.Time         `json:"checked"`
 	Err      string            `json:"error,omitempty"`
+	// Also is the other addresses the feed is known at: where a fetch ended up after redirects,
+	// where the show was before its feed moved, and a show's merged into it (dedupe).
+	Also []string `json:"also,omitempty"`
 }
 
 type show struct {
@@ -100,6 +103,7 @@ type Library struct {
 	fileMu    sync.Mutex // a file put in place (retagged, downloaded) only if not deleted meanwhile
 	covers    covers
 	retagging atomic.Bool
+	merged    map[string]string // Open's merges, a dropped show's key: the kept one's, for the queue
 }
 
 // ShowInfo is a show as the pages show it.
@@ -153,9 +157,6 @@ func Open(o Options) (*Library, error) {
 	}
 	dirty := false
 	for _, ol := range outlines {
-		if l.byURL(ol.URL) != nil {
-			continue
-		}
 		s := &show{Show: Show{Key: ol.Key, URL: ol.URL, Title: ol.Title, Folder: ol.Folder, Auto: ol.Auto}}
 		if s.Key == "" || l.find(s.Key) != nil { // none, or another show's (a file edited by hand)
 			s.Key, dirty = KeyFor(ol.URL), true
@@ -176,9 +177,15 @@ func Open(o Options) (*Library, error) {
 		l.shows = append(l.shows, s)
 	}
 	l.sort()
-	if dirty {
+	merges := l.dedupe() // saves the subscriptions when it merges
+	if dirty && len(merges) == 0 {
 		l.saveOPML()
 	}
+	l.merged = map[string]string{}
+	for _, m := range merges {
+		l.merged[m.from] = m.to
+	}
+	l.settle(merges)
 	l.DL = newDownloader(l)
 	return l, nil
 }
@@ -198,13 +205,197 @@ func (l *Library) find(key string) *show {
 	return nil
 }
 
-func (l *Library) byURL(u string) *show {
+// feedID is an address as far as it tells feeds apart: the scheme, the host's case, a default
+// port, a trailing slash and a fragment don't; the query does (a paid feed's key is often there).
+func feedID(u string) string {
+	p, err := url.Parse(u)
+	if err != nil || p.Host == "" {
+		return u
+	}
+	host := strings.ToLower(p.Hostname())
+	if port := p.Port(); port != "" && port != "80" && port != "443" {
+		host += ":" + port
+	}
+	id := host + strings.TrimRight(p.EscapedPath(), "/")
+	if p.RawQuery != "" {
+		id += "?" + p.RawQuery
+	}
+	return id
+}
+
+// urlIDs is what an address matches in a show's ids: itself (feedID), and the key a show subscribed
+// from it was given.
+func urlIDs(u string) []string { return []string{"u" + feedID(u), "k" + KeyFor(u)} }
+
+// ids is what tells s's feed: each address it is known at, and its key, which is made from the
+// address it was first subscribed from and kept when the feed moves.
+func (s *show) ids() []string {
+	out := append([]string{"k" + s.Key}, urlIDs(s.URL)...)
+	if s.c != nil {
+		for _, u := range s.c.Also {
+			out = append(out, urlIDs(u)...)
+		}
+	}
+	return out
+}
+
+// match is the show whose feed is at u, or nil; under l.mu.
+func (l *Library) match(u string) *show {
+	want := urlIDs(u)
 	for _, s := range l.shows {
-		if s.URL == u {
-			return s
+		for _, id := range s.ids() {
+			if id == want[0] || id == want[1] {
+				return s
+			}
 		}
 	}
 	return nil
+}
+
+// maxAlso is how many other addresses a show keeps; the oldest go first.
+const maxAlso = 8
+
+// also is list with u added, unless it holds it already (feedID).
+func also(list []string, u string) []string {
+	for _, a := range list {
+		if feedID(a) == feedID(u) {
+			return list
+		}
+	}
+	list = append(list[:len(list):len(list)], u) // a copy: caches share their lists
+	if len(list) > maxAlso {
+		list = list[len(list)-maxAlso:]
+	}
+	return list
+}
+
+// merge is a show dropped as a duplicate of another (dedupe); cache is the kept one's feed state to
+// save, nil when unchanged.
+type merge struct {
+	from, to string
+	cache    []byte
+}
+
+// dedupe merges shows that are one feed (their ids meet): two imports of a feed at addresses that
+// differ in their scheme or case, or one the feed has since moved from. The show with more files in
+// its folder stays (the first in the list, of equal ones), taking the other's addresses, its
+// automatic downloads, its feed state when it has none, and its folder's files. Under l.mu; the
+// caller settles the merges once unlocked.
+func (l *Library) dedupe() []merge {
+	var out []merge
+	for {
+		seen := map[string]*show{}
+		var a, b *show
+	look:
+		for _, s := range l.shows {
+			for _, id := range s.ids() {
+				if o := seen[id]; o != nil && o != s {
+					a, b = o, s
+					break look
+				}
+				seen[id] = s
+			}
+		}
+		if a == nil {
+			break
+		}
+		keep, drop := a, b
+		if len(l.onCard(b.Folder)) > len(l.onCard(a.Folder)) {
+			keep, drop = b, a
+		}
+		out = append(out, l.mergeInto(keep, drop))
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	for i := range out { // one merged into a show merged later: into where that went
+		for j := i + 1; j < len(out); j++ {
+			if out[i].to == out[j].from {
+				out[i].to = out[j].to
+			}
+		}
+	}
+	l.saveOPML()
+	return out
+}
+
+// mergeInto drops drop for keep; under l.mu.
+func (l *Library) mergeInto(keep, drop *show) merge {
+	log.Printf("%s (%s) is %s (%s) again: merged", drop.Title, Host(drop.URL), keep.Title, Host(keep.URL))
+	m := merge{from: drop.Key, to: keep.Key}
+	keep.Auto = keep.Auto || drop.Auto
+	addrs := []string{drop.URL}
+	if drop.c != nil {
+		addrs = append(addrs, drop.c.Also...)
+	}
+	switch {
+	case keep.c == nil && drop.c != nil:
+		c := *drop.c // its names too: they are its files', which come along
+		keep.setCache(&c)
+		fallthrough
+	case keep.c != nil:
+		for _, u := range addrs {
+			if feedID(u) != feedID(keep.URL) {
+				keep.c.Also = also(keep.c.Also, u)
+			}
+		}
+		m.cache, _ = json.Marshal(keep.c)
+	}
+	l.moveFiles(drop.Folder, keep.Folder)
+	for i, s := range l.shows {
+		if s == drop {
+			l.shows = append(l.shows[:i], l.shows[i+1:]...)
+			break
+		}
+	}
+	return m
+}
+
+// moveFiles moves a merged show's episodes into the folder of the show it was merged into. A file
+// whose name the folder has already stays where it is, still in Library → Podcasts; the old folder
+// goes once empty.
+func (l *Library) moveFiles(from, to string) {
+	if strings.EqualFold(from, to) {
+		return
+	}
+	src, dst := filepath.Join(l.o.Root, from), filepath.Join(l.o.Root, to)
+	ents, err := os.ReadDir(src)
+	if err != nil || len(ents) == 0 {
+		os.Remove(src)
+		return
+	}
+	l.fileMu.Lock()
+	defer l.fileMu.Unlock()
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return
+	}
+	for _, e := range ents {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(dst, e.Name())); err == nil {
+			continue
+		}
+		if err := os.Rename(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+			log.Printf("move %s: %v", e.Name(), err)
+		}
+	}
+	os.Remove(src)
+	os.Remove(dst) // only when nothing came
+}
+
+// settle finishes merges outside l.mu: the dropped shows' feed state goes, the kept ones' is saved,
+// and their downloads move to the kept show (once the queue is there: Open's go as it is read).
+func (l *Library) settle(merges []merge) {
+	for _, m := range merges {
+		os.Remove(l.cachePath(m.from))
+		if m.cache != nil {
+			l.saveCache(m.to, m.cache)
+		}
+		if l.DL != nil {
+			l.DL.moveShow(m.from, m.to)
+		}
+	}
 }
 
 func (l *Library) sort() {
@@ -525,6 +716,7 @@ func LooksLikeURL(s string) bool {
 type Fetched struct {
 	Feed           *feed.Feed
 	URL            string // the feed's, after discovery
+	Final          string // where its redirects ended, when not at URL
 	ETag, Modified string
 	unchanged      bool
 }
@@ -589,6 +781,9 @@ func (l *Library) fetch(ctx context.Context, u, etag, modified string, discoverO
 	}
 	defer resp.Body.Close()
 	out := &Fetched{URL: u, ETag: resp.Header.Get("ETag"), Modified: resp.Header.Get("Last-Modified")}
+	if f := resp.Request.URL.String(); f != u {
+		out.Final = f
+	}
 	if resp.StatusCode == http.StatusNotModified && (etag != "" || modified != "") {
 		out.unchanged = true
 		return out, nil
@@ -666,11 +861,11 @@ func (l *Library) Preview(ctx context.Context, u string) (*Fetched, error) {
 	return l.fetch(ctx, u, "", "", true)
 }
 
-// Subscribed is the show subscribed at this feed URL.
+// Subscribed is the show whose feed is at this URL (match).
 func (l *Library) Subscribed(u string) (ShowInfo, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if s := l.byURL(u); s != nil {
+	if s := l.match(u); s != nil {
 		return info(s), true
 	}
 	return ShowInfo{}, false
@@ -702,16 +897,21 @@ func cacheOf(f *feed.Feed, etag, modified string) *cache {
 		ETag: etag, Modified: modified, Checked: time.Now()}
 }
 
-// Adopt subscribes to a feed already fetched (Preview's).
+// Adopt subscribes to a feed already fetched (Preview's). Already subscribed (match), at its
+// address or where its redirects ended, it is that show.
 func (l *Library) Adopt(r *Fetched) ShowInfo {
 	u, f := r.URL, r.Feed
 	l.mu.Lock()
-	if s := l.byURL(u); s != nil {
+	had := l.match(u)
+	if had == nil && r.Final != "" {
+		had = l.match(r.Final)
+	}
+	if had != nil {
 		defer l.mu.Unlock()
-		return info(s)
+		return info(had)
 	}
 	key := KeyFor(u)
-	for l.find(key) != nil { // the same URL's hash was taken by a show since moved
+	for l.find(key) != nil { // a hash's clash
 		key = KeyFor(key + u)
 	}
 	title := f.Title
@@ -720,7 +920,11 @@ func (l *Library) Adopt(r *Fetched) ShowInfo {
 	}
 	s := &show{Show: Show{Key: key, URL: u, Title: title}}
 	s.Folder = l.folderFor(title, key)
-	s.setCache(cacheOf(f, r.ETag, r.Modified))
+	c := cacheOf(f, r.ETag, r.Modified)
+	if r.Final != "" {
+		c.Also = also(nil, r.Final)
+	}
+	s.setCache(c)
 	l.shows = append(l.shows, s)
 	l.sort()
 	l.saveOPML()
@@ -732,15 +936,15 @@ func (l *Library) Adopt(r *Fetched) ShowInfo {
 	return si
 }
 
-// Import adds the outlines not already subscribed, without fetching them (a refresh does); how
-// many were added.
+// Import adds the outlines not already subscribed (match: also at another address the feed is
+// known at, or one it has moved from), without fetching them (a refresh does); how many were added.
 func (l *Library) Import(outlines []feed.Outline) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	n := 0
 	for _, ol := range outlines {
 		u, err := Normalize(ol.URL)
-		if err != nil || l.byURL(u) != nil {
+		if err != nil || l.match(u) != nil {
 			continue
 		}
 		key := KeyFor(u)
@@ -869,14 +1073,24 @@ func (l *Library) refresh(ctx context.Context, key string, full bool) error {
 			sort.SliceStable(nc.Episodes, func(i, j int) bool { return nc.Episodes[i].Date.After(nc.Episodes[j].Date) })
 		}
 		c = nc
+		if s.c != nil { // as it is now: a merge since the fetch began may have added to it
+			c.Also = s.c.Also
+		}
+		if r.Final != "" {
+			c.Also = also(c.Also, r.Final)
+		}
 		dirty := false
+		moveTo := func(u string) { // the old address kept: an import of it is this show
+			c.Also = also(c.Also, s.URL)
+			s.URL, dirty = u, true
+		}
 		if r.Feed.NewURL != "" && r.Feed.NewURL != s.URL {
-			if nu, err := Normalize(r.Feed.NewURL); err == nil && l.byURL(nu) == nil {
+			if nu, err := Normalize(r.Feed.NewURL); err == nil && feedID(nu) != feedID(s.URL) {
 				log.Printf("%s moved to %s", s.Title, Host(nu))
-				s.URL, dirty = nu, true
+				moveTo(nu) // another show there is this one twice: dedupe, below, merges them
 			}
 		} else if r.URL != s.URL && prev == nil { // a web page's feed, found
-			s.URL, dirty = r.URL, true
+			moveTo(r.URL)
 		}
 		if r.Feed.Title != "" && r.Feed.Title != s.Title {
 			s.Title, dirty = r.Feed.Title, true
@@ -889,11 +1103,21 @@ func (l *Library) refresh(ctx context.Context, key string, full bool) error {
 	s.setCache(c)
 	auto := s.Auto && prev != nil && len(prev.Episodes) > 0
 	b, _ := json.Marshal(c)
+	merges := l.dedupe()
+	to, gone := key, l.find(key) != s
+	for _, m := range merges {
+		if m.from == key {
+			to = m.to
+		}
+	}
 	l.mu.Unlock()
-	l.saveCache(key, b)
+	if !gone {
+		l.saveCache(key, b)
+	}
+	l.settle(merges)
 	if auto {
 		for _, eid := range fresh {
-			l.DL.Queue(key, eid)
+			l.DL.Queue(to, eid)
 		}
 	}
 	return err

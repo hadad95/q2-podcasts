@@ -41,6 +41,7 @@ type fake struct {
 	ranges   []string
 	slow     chan struct{} // audio waits on this when set
 	held     chan struct{} // set, the cover is asked for on it and never comes
+	moved    string        // set, the feed says it has moved there (itunes:new-feed-url)
 }
 
 func audio(n string) []byte { return bytes.Repeat([]byte("ep"+n+"-"), 1000) }
@@ -88,6 +89,9 @@ func newFake(t *testing.T) *fake {
 		}
 		fmt.Fprintf(w, `<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>%s</title><itunes:author>Ann</itunes:author><itunes:image href="%s/art.jpg"/>`,
 			strings.ReplaceAll(f.title, "&", "&amp;"), f.URL)
+		if f.moved != "" {
+			fmt.Fprintf(w, `<itunes:new-feed-url>%s</itunes:new-feed-url>`, f.moved)
+		}
 		for _, n := range f.items {
 			fmt.Fprintf(w, `<item><title>Episode %s: Part/One?</title><guid>g%s</guid><pubDate>Mon, 0%s Oct 2024 09:00:00 +0000</pubDate>
 <itunes:duration>30:00</itunes:duration><enclosure url="%s/audio/%s.mp3?tracker=1&amp;t=%s" type="audio/mpeg" length="%d"/></item>`,
@@ -141,6 +145,12 @@ func newFake(t *testing.T) *fake {
 		}
 		http.ServeContent(w, r, n+".mp3", time.Time{}, bytes.NewReader(data))
 	})
+	mux.HandleFunc("/new.xml", func(w http.ResponseWriter, r *http.Request) { // the same feed, moved
+		r = r.Clone(r.Context())
+		r.URL.Path = "/feed.xml"
+		mux.ServeHTTP(w, r)
+	})
+	mux.Handle("/old.xml", http.RedirectHandler("/feed.xml", http.StatusMovedPermanently))
 	f.Server = httptest.NewServer(mux)
 	t.Cleanup(f.Close)
 	return f
@@ -470,6 +480,121 @@ func TestImport(t *testing.T) {
 	}
 	if shows := l.Shows(); !shows[0].Fetched || shows[0].Title != "Test & Show: Live" || shows[0].Folder != "One" {
 		t.Fatalf("after refresh: %+v", shows) // the folder stays as first named
+	}
+}
+
+// An import doesn't add a show again: at its address written another way, nor at the address its
+// feed has moved from (the duplicates of issue 1, which an import after a move made).
+func TestImportKnownFeed(t *testing.T) {
+	f, dir := newFake(t), t.TempDir()
+	l := open(t, dir)
+	if n := l.Import([]feed.Outline{{Title: "One", URL: f.URL + "/feed.xml"}}); n != 1 {
+		t.Fatal(n)
+	}
+	f.mu.Lock()
+	f.moved = f.URL + "/new.xml"
+	f.mu.Unlock()
+	l.RefreshAll(context.Background(), time.Hour)
+	if shows := l.Shows(); len(shows) != 1 || shows[0].URL != f.URL+"/new.xml" {
+		t.Fatalf("moved: %+v", shows)
+	}
+	upper := strings.Replace(f.URL, "http://127.0.0.1", "HTTP://127.0.0.1", 1)
+	if n := l.Import([]feed.Outline{{Title: "One", URL: f.URL + "/feed.xml"}, {Title: "One", URL: upper + "/new.xml/"},
+		{Title: "One", URL: f.URL + "/feed.xml?auth=k"}}); n != 1 { // a query is another feed: a paid one's key
+		t.Fatal(n, l.Shows())
+	}
+	si, err := l.Subscribe(context.Background(), f.URL+"/old.xml") // redirected to where it was
+	if err != nil || si.URL != f.URL+"/new.xml" {
+		t.Fatalf("%+v %v", si, err)
+	}
+	if len(l.Shows()) != 2 {
+		t.Fatal(l.Shows())
+	}
+}
+
+// Shows already doubled are merged as the subscriptions are read: one stays, with the other's
+// automatic downloads, its episodes' files and its waiting downloads.
+func TestMergeOnOpen(t *testing.T) {
+	f, dir := newFake(t), t.TempDir()
+	l := open(t, dir)
+	si, err := l.Subscribe(context.Background(), f.URL+"/feed.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eps, _ := l.Episodes(si.Key)
+	l.DL.Stop()
+	// as an older version left it: the show moved to new.xml, then feed.xml imported again
+	opml := filepath.Join(dir, ".podcasts", "subscriptions.opml")
+	os.WriteFile(opml, feed.WriteOPML("x", []feed.Outline{
+		{Title: si.Title, URL: f.URL + "/new.xml", Key: si.Key, Folder: si.Folder},
+		{Title: si.Title, URL: f.URL + "/feed.xml", Key: "dup0000000", Folder: si.Folder + " (2)", Auto: true}}), 0o644)
+	b, _ := os.ReadFile(filepath.Join(dir, ".podcasts", "feeds", si.Key+".json"))
+	os.WriteFile(filepath.Join(dir, ".podcasts", "feeds", "dup0000000.json"), b, 0o644)
+	dup := filepath.Join(dir, "Podcasts", si.Folder+" (2)")
+	os.MkdirAll(dup, 0o755)
+	os.WriteFile(filepath.Join(dup, filepath.Base(eps[0].Path)), audio("2"), 0o644)
+	os.WriteFile(filepath.Join(dir, ".podcasts", "queue.json"), []byte(`[{"Key":"dup0000000","EID":"`+eps[1].EID+`"}]`), 0o644)
+	os.WriteFile(filepath.Join(dir, ".podcasts", "partial", "dup0000000-"+eps[1].EID+".part"), []byte("half"), 0o644)
+
+	l = open(t, dir)
+	shows := l.Shows()
+	if len(shows) != 1 || !shows[0].Auto || shows[0].OnCard != 1 {
+		t.Fatalf("%+v", shows)
+	}
+	if shows[0].Key != "dup0000000" { // the one with the files stays
+		t.Fatalf("kept %s", shows[0].Key)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Podcasts", si.Folder)); !os.IsNotExist(err) {
+		t.Errorf("the dropped show's empty folder is there: %v", err)
+	}
+	if j := l.DL.Jobs(); len(j) != 1 || j[0].Key != "dup0000000" {
+		t.Errorf("queue: %+v", j)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".podcasts", "feeds", si.Key+".json")); !os.IsNotExist(err) {
+		t.Errorf("the dropped show's feed is kept: %v", err)
+	}
+	if n := l.Import([]feed.Outline{{URL: f.URL + "/new.xml"}}); n != 0 { // the dropped one's address
+		t.Errorf("imported %d", n)
+	}
+	l.DL.Stop()
+	if shows := open(t, dir).Shows(); len(shows) != 1 {
+		t.Fatalf("reopened: %+v", shows)
+	}
+}
+
+// A show whose feed turns out, on a refresh, to be another's (here it moves to its address) is
+// merged with it: the one with files stays, and the other's waiting downloads come to it.
+func TestMergeOnRefresh(t *testing.T) {
+	f, dir := newFake(t), t.TempDir()
+	l := open(t, dir)
+	l.Import([]feed.Outline{{Title: "B", URL: f.URL + "/new.xml"}})
+	l.RefreshAll(context.Background(), time.Hour)
+	b := l.Shows()[0]
+	a, err := l.Subscribe(context.Background(), f.URL+"/feed.xml")
+	if err != nil || a.Key == b.Key {
+		t.Fatal(a, err)
+	}
+	eps, _ := l.Episodes(a.Key)
+	if _, err := l.DL.Queue(a.Key, eps[1].EID); err != nil { // the queue isn't running: it waits
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(dir, "Podcasts", b.Folder), 0o755)
+	os.WriteFile(filepath.Join(dir, "Podcasts", b.Folder, filepath.Base(eps[0].Path)), audio("2"), 0o644)
+	f.mu.Lock()
+	f.moved, f.etag = f.URL+"/feed.xml", `"v2"`
+	f.mu.Unlock()
+	if err := l.Refresh(context.Background(), b.Key); err != nil {
+		t.Fatal(err)
+	}
+	shows := l.Shows()
+	if len(shows) != 1 || shows[0].Key != b.Key || shows[0].URL != f.URL+"/feed.xml" || shows[0].OnCard != 1 {
+		t.Fatalf("%+v", shows)
+	}
+	if j := l.DL.Jobs(); len(j) != 1 || j[0].Key != b.Key || j[0].EID != eps[1].EID {
+		t.Errorf("queue: %+v", j)
+	}
+	if _, ok := l.Subscribed(f.URL + "/new.xml"); !ok {
+		t.Error("its old address")
 	}
 }
 

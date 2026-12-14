@@ -20,7 +20,7 @@ Podcasts then has a row in **Streaming**.
 Open **Streaming → Podcasts**. It turns on and shows its menu:
 
 - **New Episodes:** the newest episodes of all your shows.
-- **Shows:** your subscriptions. A show lists its episodes newest first, with **Show Options** at the top.
+- **Shows:** your subscriptions, A to Z. A show lists its episodes newest first, with **Show Options** at the top.
 - **Downloaded:** every episode on the Q2.
 - **Downloads:** what is downloading or waiting, while anything is.
 - **Sleep Timer:** 15, 30 or 45 minutes, 1 hour, or End of Episode, then playback pauses. Q2 Pod keeps the timer, so it carries on after Podcasts turns itself off. The row shows on Q2 Pod builds that have sleep timers (they list `sleep` in `/tmp/q2-addon.caps`).
@@ -31,11 +31,11 @@ Open **Streaming → Podcasts**. It turns on and shows its menu:
 
 **Episodes.** Press one to download it. The row shows its progress, and pressing it again cancels. Once it's downloaded, pressing it plays it, and play continues into the show's later episodes. Hold **Play/Pause** on a downloaded episode, then hold it again, to delete it.
 
-**Show Options:** **Update Now**, **Download New Episodes** (on: each new episode downloads by itself when the feed updates), **Download Latest Episode**, **Delete Downloads** (press twice) and **Unsubscribe** (press twice). Unsubscribing leaves downloaded episodes on the Q2.
+**Show Options:** **Update Now**, **Download New Episodes** (on: each new episode downloads by itself when the feed updates), **Download Latest Episode**, **Delete Downloads** and **Unsubscribe**. Each takes two presses: after the first, the row reads **Press Again to…**, and a second press within 5 seconds does it. Unsubscribing leaves downloaded episodes on the Q2.
 
 Downloaded episodes are also in **Library → Podcasts**, which works without Wi-Fi and without Podcasts running. The Q2 stays awake while episodes download; the screen still turns off. A download cut off by Wi-Fi, standby or USB storage carries on from where it stopped.
 
-**Moving from another podcast app:** export your subscriptions as OPML from that app. Then either import the file on the phone page, or copy it to the card's root as `podcasts.opml`; Podcasts takes it the next time it starts and renames it `podcasts.opml.imported`.
+**Moving from another podcast app:** export your subscriptions as OPML from that app. Then either import the file on the phone page, or copy it to the card's root as `podcasts.opml`; Podcasts takes it the next time it starts and renames it `podcasts.opml.imported`. Importing a show you already have doesn't add it again, even when its address is written another way or its feed has moved since. A show that is in the list twice is merged into one: the copy with more downloaded episodes stays, and the other's episodes and downloads move to it.
 
 ## Files
 

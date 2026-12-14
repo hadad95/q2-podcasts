@@ -83,6 +83,14 @@ func newDownloader(l *Library) *Downloader {
 		json.Unmarshal(b, &saved)
 	}
 	for _, s := range saved {
+		if to := l.merged[s.Key]; to != "" { // its show merged as Open read the subscriptions
+			if slices.ContainsFunc(saved, func(o queued) bool { return o.Key == to && o.EID == s.EID }) {
+				removePart(l.partPath(s.Key, s.EID))
+				continue
+			}
+			os.Rename(l.partPath(s.Key, s.EID), l.partPath(to, s.EID))
+			s.Key = to
+		}
 		if e, err := l.Episode(s.Key, s.EID); err == nil && !e.OnCard {
 			j := &job{JobInfo: JobInfo{Key: s.Key, EID: s.EID, Show: e.Show, Title: e.Title, Size: e.Length, Err: s.Err}}
 			if s.Failed {
@@ -229,6 +237,33 @@ func (d *Downloader) CancelShow(key string) {
 		}
 	}
 	d.save()
+}
+
+// moveShow gives the downloads of a show merged into another (dedupe) to that one. A waiting one
+// keeps its place and its .part; the one under way is stopped and asked for again under the other.
+func (d *Downloader) moveShow(from, to string) {
+	d.mu.Lock()
+	var again []string
+	for i := len(d.jobs) - 1; i >= 0; i-- {
+		j := d.jobs[i]
+		if j.Key != from || j.discard {
+			continue
+		}
+		if _, o := d.find(to, j.EID); o != nil || j.State == Active {
+			if o == nil {
+				again = append(again, j.EID)
+			}
+			d.drop(i)
+			continue
+		}
+		os.Rename(d.l.partPath(from, j.EID), d.l.partPath(to, j.EID))
+		j.Key = to
+	}
+	d.save()
+	d.mu.Unlock()
+	for i := len(again) - 1; i >= 0; i-- { // in the order they were asked for
+		d.Queue(to, again[i])
+	}
 }
 
 // CancelAll drops every download.

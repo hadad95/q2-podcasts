@@ -75,8 +75,10 @@ is "refresh" is asked again every 2 s while on screen.
   menu
       New Episodes, Shows, Downloaded, Downloads (while there are any), Search Podcasts, Add from
       Your Phone (remote), Refresh All, Turn Off Podcasts; refresh while fetching or downloading
-  shows
-      list rows: show <key>
+  shows [cursor]
+      list rows: show <key>, 50 a reply. A longer list's replies say "pages", so Q2 Pod 1.5.9 and
+      later take them all into one list (older ones show More…); one that fits says "refresh"
+      while a show loads
   show <key> [cursor]
       Show Options (opts <key>), then 40 episodes a page, newest first. An episode on the card is a
       local row: its path, context album (Q2 Pod plays the folder in name order, so on into the
@@ -84,7 +86,8 @@ is "refresh" is asked again every 2 s while on screen.
       while waiting or downloading
   opts <key>
       refresh1, auto, getlatest, wipe and unsub (each of the last two asks for a second press
-      within 5 s), and the feed's host (the rest of its address may hold a paid feed's key)
+      within 5 s: the first answers no message, and its row then reads Press Again to…), and
+      the feed's host (the rest of its address may hold a paid feed's key)
   latest [cursor], downloaded [cursor]
       the newest 100 episodes of every show; every episode on the card
   downloads
@@ -104,3 +107,12 @@ the same of its guid. Paths stay under 240 bytes, inside songs_open's 256-byte b
 is at most 64 bytes and an episode's file 150, with the characters FAT refuses replaced. Two
 episodes of a show that would share a name both get " [<id>]" before the extension, which Q2 Pod's
 song lists leave off.
+
+One feed is one show. Two addresses are the same feed when they differ only in their scheme, the
+host's case, a default port or a trailing slash (not the query, where a paid feed's key may be),
+or when one is a show's key's (the address it was subscribed from), or one the show is also known
+at: where a fetch's redirects ended, where it was before its feed moved, or a merged show's
+(feeds/<key>.json, also). A subscription or import of a known feed is that show. Two shows found
+to be one feed, when Podcasts starts or after a fetch, are merged: the one with more files in its
+folder stays, taking the other's auto setting, files (one whose name it has already is left where
+it is) and downloads (the one under way starts again).
