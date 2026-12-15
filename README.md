@@ -65,6 +65,10 @@ This needs Go 1.22 or later and python3, with no dependencies outside Go's stand
 
 Pushing a tag `q2-vX.Y` that matches `cmd/q2-podcasts/main.go`'s version builds and publishes the release (`.github/workflows/release.yml`). How it fits Q2 Pod: [contrib/shanlingq2/README](contrib/shanlingq2/README).
 
+## Credits
+
+Podcasts was written by [m-d-e-v](https://github.com/m-d-e-v), who made it and released it up to v1.6 at [m-d-e-v/q2-podcasts](https://github.com/m-d-e-v/q2-podcasts). This repository is a fork that carries it on from v1.7. Thanks to m-d-e-v for the app, and to [DiamondBond](https://github.com/DiamondBond) for Q2 Pod and its card apps.
+
 ## License
 
 [MIT](LICENSE). `internal/q2`, `internal/q2spot`, `internal/qr`, `contrib/shanlingq2/package.py` and the launcher follow [q2-filebrowser](https://github.com/group-a-study/q2-filebrowser) (MIT); the QR encoder follows Project Nayuki's QR Code generator (MIT). The icon is Q2 Pod's own Podcasts icon (MIT). `internal/tlsroots/cacert.pem` is Mozilla's CA bundle as curl publishes it (MPL-2.0).
