@@ -38,6 +38,7 @@ const (
 	staleAfter   = 30 * time.Minute // a show's feed older than this is fetched again when Podcasts starts
 	refreshEvery = time.Hour        // and while it runs
 	webHold      = 5 * time.Minute  // the phone's page used this recently keeps the Q2 awake
+	bgWait       = 10 * time.Second // the most stopping waits for background work
 )
 
 // openStale: a show's feed older than this is fetched again when the page is opened again (a var:
@@ -88,6 +89,8 @@ type app struct {
 	openSeen string            // the opening note as last read
 	artSent  map[string]string // a show's key: the cover its row's file was made from (art.go)
 	sweeping atomic.Bool       // a RefreshAll of the app's own runs (sweep)
+	bgMu     sync.Mutex        // held to start background work (spawn), and to end it
+	bg       sync.WaitGroup    // background work under way, which run waits for when stopping
 	quit     chan struct{}
 	once     sync.Once
 }
@@ -234,7 +237,7 @@ func start(o options) (*app, error) {
 	}
 	lib.DL.Start()
 	a.openSeen = a.readOpen() // the opening that started it: the first sweep is its
-	go func() {
+	a.spawn(func() {
 		lib.Retag(ctx) // episodes an older version left untagged, with the art the feeds had
 		for first := true; ; first = false {
 			a.sweep(staleAfter)
@@ -248,12 +251,42 @@ func start(o options) (*app, error) {
 			case <-time.After(refreshEvery):
 			}
 		}
-	}()
+	})
 	log.Printf("%s: %d shows, phone page on port %d", version, len(lib.Shows()), a.port)
 	return a, nil
 }
 
 func (a *app) shutdown() { a.once.Do(func() { close(a.quit) }) }
+
+// spawn runs f in the background, unless the app is stopping; run waits for it before it ends, so
+// nothing writes to the card after the app says it stopped.
+func (a *app) spawn(f func()) {
+	a.bgMu.Lock()
+	defer a.bgMu.Unlock()
+	if a.ctx.Err() != nil {
+		return
+	}
+	a.bg.Add(1)
+	go func() {
+		defer a.bg.Done()
+		f()
+	}()
+}
+
+// stopBackground ends the background work and waits for it, at most bgWait: its fetches end with
+// the context, so it stops at once but for a file it is writing.
+func (a *app) stopBackground() {
+	a.bgMu.Lock()
+	a.cancel()
+	a.bgMu.Unlock()
+	done := make(chan struct{})
+	go func() { a.bg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(bgWait):
+		log.Printf("stopping without waiting for background work")
+	}
+}
 
 // sweep refreshes the feeds older than stale, unless a sweep runs already (the hourly one, or an
 // opening's).
@@ -291,7 +324,7 @@ func (a *app) run() {
 	for {
 		select {
 		case <-a.quit:
-			a.cancel()
+			a.stopBackground()
 			a.lib.DL.Stop() // the episode under way kept, to resume next time
 			a.ln.Close()
 			a.state.Remove()
@@ -302,7 +335,7 @@ func (a *app) run() {
 			return
 		case <-t.C:
 			if a.opened() {
-				go a.sweep(openStale)
+				a.spawn(func() { a.sweep(openStale) })
 			}
 			a.writeState()
 			s := a.settings()

@@ -278,7 +278,7 @@ func (w *web) api(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		n := lib.Import(outlines)
-		go lib.RefreshAll(w.a.ctx, time.Hour)
+		w.a.spawn(func() { lib.RefreshAll(w.a.ctx, time.Hour) })
 		reply(rw, http.StatusOK, map[string]int{"added": n, "found": len(outlines)})
 	case route == "subscribe" && post:
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
@@ -303,9 +303,9 @@ func (w *web) api(rw http.ResponseWriter, r *http.Request) {
 		reply(rw, http.StatusOK, map[string]bool{"ok": true})
 	case route == "refresh" && post:
 		if body.Key == "" {
-			go lib.RefreshAll(w.a.ctx, 0)
+			w.a.spawn(func() { lib.RefreshAll(w.a.ctx, 0) })
 		} else {
-			go lib.Refresh(w.a.ctx, body.Key)
+			w.a.spawn(func() { lib.Refresh(w.a.ctx, body.Key) })
 		}
 		reply(rw, http.StatusOK, map[string]bool{"ok": true})
 	case route == "download" && post:

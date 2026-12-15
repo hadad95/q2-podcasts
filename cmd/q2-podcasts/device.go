@@ -315,13 +315,13 @@ func (a *app) device(req q2spot.Request) q2spot.Reply {
 	case "sub":
 		return a.subscribe(key)
 	case "refresh":
-		go a.lib.RefreshAll(a.ctx, 0)
+		a.spawn(func() { a.lib.RefreshAll(a.ctx, 0) })
 		return ok("Updating " + plural(len(a.lib.Shows()), "show"))
 	case "refresh1":
 		if _, found := a.lib.Show(key); !found {
 			return q2spot.Fail(q2spot.Unavailable, say(library.ErrNoShow))
 		}
-		go a.lib.Refresh(a.ctx, key)
+		a.spawn(func() { a.lib.Refresh(a.ctx, key) })
 		return ok("Updating")
 	case "auto":
 		si, found := a.lib.Show(key)
@@ -608,14 +608,14 @@ func (a *app) readAll(key string) (error, bool) {
 	if l == nil {
 		l = &load{at: time.Now()}
 		a.loads[what] = l
-		go func() {
+		a.spawn(func() {
 			ctx, cancel := context.WithTimeout(a.ctx, 3*time.Minute)
 			defer cancel()
 			err := a.lib.ReadAll(ctx, key)
 			a.mu.Lock()
 			l.err, l.done, l.at = err, true, time.Now()
 			a.mu.Unlock()
-		}()
+		})
 	}
 	if l.done {
 		delete(a.loads, what)
@@ -764,7 +764,7 @@ func (a *app) fetchFeed(what string) (*library.Fetched, error, bool) {
 	if l == nil {
 		l = &load{at: time.Now()}
 		a.loads[what] = l
-		go func() {
+		a.spawn(func() {
 			ctx, cancel := context.WithTimeout(a.ctx, 90*time.Second)
 			defer cancel()
 			u, err := a.lib.Resolve(ctx, what)
@@ -775,7 +775,7 @@ func (a *app) fetchFeed(what string) (*library.Fetched, error, bool) {
 			a.mu.Lock()
 			l.r, l.err, l.done, l.at = r, err, true, time.Now()
 			a.mu.Unlock()
-		}()
+		})
 	}
 	if l.done && l.err != nil {
 		delete(a.loads, what)

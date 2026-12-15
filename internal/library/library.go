@@ -847,10 +847,10 @@ func (l *Library) fetch(ctx context.Context, u, etag, modified string, discoverO
 			return l.fetch(ctx, next, "", "", false)
 		}
 	}
+	if ctx.Err() != nil { // the app stopping, or the caller giving up: no feed, not one cut short
+		return nil, netErr(ctx.Err())
+	}
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, netErr(ctx.Err())
-		}
 		if errors.Is(err, feed.ErrNotFeed) {
 			return nil, errors.New("that address isn't a podcast feed")
 		}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -275,5 +276,50 @@ func TestArt(t *testing.T) {
 	l.Unsubscribe(si.Key)
 	if _, err := os.Stat(s.Art); !os.IsNotExist(err) {
 		t.Errorf("art left: %v", err)
+	}
+}
+
+// A read the app gives up on (stopping, Turn Off) is no feed: it neither replaces the whole feed
+// read before nor saves the part it got as one cut short.
+func TestReadAllCancelled(t *testing.T) {
+	var stall atomic.Bool
+	started := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<rss><channel><title>Stopped</title>`)
+		for i := 30; i >= 1; i-- {
+			fmt.Fprintf(w, `<item><title>Episode %d</title><guid>e%d</guid><enclosure url="http://x/%d.mp3" type="audio/mpeg"/></item>`, i, i, i)
+			if stall.Load() && i == 10 {
+				w.(http.Flusher).Flush()
+				started <- struct{}{}
+				<-r.Context().Done() // the rest never comes
+				return
+			}
+		}
+		fmt.Fprint(w, `</channel></rss>`)
+	}))
+	t.Cleanup(srv.Close)
+	l := open(t, t.TempDir())
+	si, err := l.Subscribe(context.Background(), srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.ReadAll(context.Background(), si.Key); err != nil {
+		t.Fatal(err)
+	}
+	stall.Store(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-started; time.Sleep(200 * time.Millisecond); cancel() }() // once the first episodes are in
+	if err := l.ReadAll(ctx, si.Key); err == nil {
+		t.Fatal("a cancelled read saved")
+	}
+	ar, err := l.Archive(si.Key, 0, 40)
+	if err != nil || ar.Total != 30 || ar.Partial {
+		t.Fatalf("the whole feed read before: %+v %v", ar, err)
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	go func() { <-started; time.Sleep(200 * time.Millisecond); cancel() }() // once the first episodes are in
+	l.Refresh(ctx, si.Key)
+	if s, _ := l.Show(si.Key); s.Episodes != 30 {
+		t.Errorf("a cancelled refresh saved %d episodes", s.Episodes)
 	}
 }
