@@ -2,9 +2,9 @@
 // the Shanling Q2. Subscribe by searching on the Q2, by typing or pasting a feed's address (on the
 // Q2, or from a phone through the QR code it shows), or by importing OPML from another podcast app;
 // browse each show's episodes and download them into the card's Podcasts folder, where Q2 Pod plays
-// them, resumes each where it stopped and keeps each show's playback speed. It runs from the card's
-// .podcasts folder (copied to /tmp first, so the card is never kept busy) and draws the Q2's
-// Podcasts page over Q2SPOT/1.
+// them, resumes each where it stopped and keeps each show's playback speed. It runs from its
+// folder on the card, .q2/apps/podcasts or .podcasts before Q2 Pod 2.0.6 (copied to /tmp first, so
+// the card is never kept busy), and draws the Q2's Podcasts page over Q2SPOT/1.
 package main
 
 import (
@@ -32,7 +32,7 @@ import (
 	"q2-podcasts/internal/tlsroots"
 )
 
-const version = "q2-v1.7"
+const version = "q2-v1.7.1"
 
 const (
 	staleAfter   = 30 * time.Minute // a show's feed older than this is fetched again when Podcasts starts
@@ -45,7 +45,7 @@ const (
 // tests shorten it).
 var openStale = 10 * time.Minute
 
-// settings is .podcasts/config.json.
+// settings is config.json in the app's folder.
 type settings struct {
 	Key         string `json:"web_key"`      // the QR code's: signs a browser in
 	PIN         string `json:"pin"`          // the Q2's screen's, typed with the address

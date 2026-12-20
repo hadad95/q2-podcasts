@@ -4,14 +4,16 @@ A podcast app for the **Shanling Q2** running [Q2 Pod](https://github.com/Diamon
 
 ## Install
 
+**From the App Store:** with the Q2 on Wi-Fi, open **Library → App Store** and choose **Podcasts**. Updates come from there too.
+
 **By hand:**
 
-1. Download `q2-podcasts-*.zip` from the latest release.
+1. Download `q2-podcasts-*.zip` from the [latest release](https://github.com/hadad95/q2-podcasts/releases/latest).
 2. Power the Q2 off, then put its microSD card in your computer.
 3. Unzip the file to the card's root. The card then has `.podcasts/q2-podcasts`, `.podcasts/run`, `.podcasts/q2app` and the icons `.podcasts/icon.png` and `.podcasts/icon-40.png`. The leading dot hides the folder on macOS (Cmd+Shift+. in Finder shows it) and Linux.
-4. Eject the card, put it back in the Q2 and power it on.
+4. Eject the card, put it back in the Q2 and power it on. Q2 Pod 2.0.6 and later then moves the folder, with everything in it, to `.q2/apps/podcasts`.
 
-**Over Wi-Fi:** once Q2 Pod's [`sources.list`](https://github.com/DiamondBond/q2-pod/blob/main/sources.list) has a line for this repository (`m-d-e-v/q2-podcasts Podcasts`), open **System settings → Apps** and press **Podcasts**.
+To update by hand, copy what's in the new `.podcasts` folder over what's in the old one, without deleting the old one first: your subscriptions are in it. If the card has `.q2/apps/podcasts`, that's the old one: Q2 Pod ignores a new `.podcasts` folder beside it.
 
 Podcasts then has a row in **Streaming**.
 
@@ -39,12 +41,17 @@ Downloaded episodes are also in **Library → Podcasts**, which works without Wi
 
 ## Files
 
-An update keeps all of these. **Remove** in the App Store deletes the whole `.podcasts` folder, so your subscriptions, the phone page's key and PIN, and any downloads waiting go with it; export your subscriptions as OPML on the phone page first if you want them back later. Downloaded episodes in `Podcasts` stay either way.
+An update keeps all of these. **Remove** in the App Store deletes the app's whole folder, so your subscriptions, the phone page's key and PIN, and any downloads waiting go with it; export your subscriptions as OPML on the phone page first if you want them back later. Downloaded episodes in `Podcasts` stay either way.
 
-- `.podcasts/subscriptions.opml`: your shows, in OPML any podcast app imports. Edit it by hand with Podcasts off if you like.
-- `.podcasts/config.json`: the phone page's key and PIN (delete them for new ones), and `idle_minutes` (0: never turn off by itself).
-- `.podcasts/art/`: each show's cover, small, for the Shows list.
-- `.podcasts/feeds/`, `.podcasts/queue.json`, `.podcasts/partial/`: each feed as last fetched (and, for a show whose From the Beginning was opened, its whole feed, oldest first, in `<key>.all`), the downloads waiting, and unfinished downloads.
+The app's folder on the card is `.q2/apps/podcasts`, or `.podcasts` before Q2 Pod 2.0.6. In it:
+
+- `subscriptions.opml`: your shows, in OPML any podcast app imports. Edit it by hand with Podcasts off if you like.
+- `config.json`: the phone page's key and PIN (delete them for new ones), and `idle_minutes` (0: never turn off by itself).
+- `art/`: each show's cover, small, for the Shows list.
+- `feeds/`, `queue.json`, `partial/`: each feed as last fetched (and, for a show whose From the Beginning was opened, its whole feed, oldest first, in `<key>.all`), the downloads waiting, and unfinished downloads.
+
+At the card's root:
+
 - `Podcasts/<Show>/2024-10-07 - Episode Title.mp3`: the episodes. The date first keeps a show's folder in order.
 
 ## Limits

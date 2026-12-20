@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.7.1
+
+- On Q2 Pod 2.0.6 and later, Podcasts moves from `.podcasts` to `.q2/apps/podcasts` on the card, with your subscriptions, settings and waiting downloads. On older versions it stays where it is. Downloaded episodes stay in `Podcasts`.
+- **README:** Podcasts installs from **Library → App Store**, and how to update it by hand.
+
 ## v1.7
 
 This version fixes the bugs reported in [m-d-e-v/q2-podcasts#1](https://github.com/m-d-e-v/q2-podcasts/issues/1) and adds From the Beginning ([m-d-e-v/q2-podcasts#2](https://github.com/m-d-e-v/q2-podcasts/issues/2)).

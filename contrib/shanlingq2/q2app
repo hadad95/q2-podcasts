@@ -1,3 +1,4 @@
 name=Podcasts
 search=Search Podcasts
 qr=0
+relocatable=1

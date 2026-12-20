@@ -56,7 +56,10 @@ func host(t *testing.T) *httptest.Server {
 	return srv
 }
 
-func startApp(t *testing.T) (*app, string) {
+func startApp(t *testing.T) (*app, string) { return startAppIn(t, ".podcasts") }
+
+// startAppIn starts it with the app's folder at folder on the card.
+func startAppIn(t *testing.T, folder string) (*app, string) {
 	card := t.TempDir()
 	socks, err := os.MkdirTemp("/tmp", "q2p") // a Unix socket's path is short on macOS
 	if err != nil {
@@ -65,7 +68,7 @@ func startApp(t *testing.T) (*app, string) {
 	t.Cleanup(func() { os.RemoveAll(socks) })
 	q2.CapsFile = filepath.Join(socks, "caps") // newer Q2 Pod's: the sleep feature offered
 	os.WriteFile(q2.CapsFile, []byte("playlist progress pages library sleep art\n"), 0o644)
-	o := options{dir: filepath.Join(card, ".podcasts"), card: card, statusFile: filepath.Join(socks, "state"),
+	o := options{dir: filepath.Join(card, folder), card: card, statusFile: filepath.Join(socks, "state"),
 		browse: filepath.Join(socks, "b.sock"), control: filepath.Join(socks, "c.sock"), port: 18100,
 		resume: filepath.Join(card, "ringnav-resume"), sleep: filepath.Join(socks, "sleep"), open: filepath.Join(socks, "open"),
 		art: filepath.Join(socks, "art"), ready: func() bool { return true }}
@@ -185,10 +188,17 @@ func until(t *testing.T, what string, ask func() answer, ok func(answer) bool) a
 	}
 }
 
+// The page works, and episodes go to the card's Podcasts folder, wherever Q2 Pod has the app's folder.
 func TestQ2Page(t *testing.T) {
+	for _, folder := range []string{".podcasts", ".q2/apps/podcasts"} {
+		t.Run(folder, func(t *testing.T) { testQ2Page(t, folder) })
+	}
+}
+
+func testQ2Page(t *testing.T, folder string) {
 	srv := host(t)
 	directory.Base = srv.URL
-	a, card := startApp(t)
+	a, card := startAppIn(t, folder)
 
 	menu := spot(t, a, "menu")
 	if strings.Join(titles(menu), "|") != "Shows|Sleep Timer|Search Podcasts|Add from Your Phone|Turn Off Podcasts" {
@@ -242,6 +252,9 @@ func TestQ2Page(t *testing.T) {
 	want := filepath.Join(card, "Podcasts", "Night Shift", "2024-02-15 - Episode 45.mp3")
 	if local[1] != want || local[4] != "album" || !strings.HasPrefix(local[5], "del:") || !strings.HasSuffix(local[3], "Downloaded") {
 		t.Fatalf("local row %q", local)
+	}
+	if _, err := os.Stat(filepath.Join(card, folder, "subscriptions.opml")); err != nil {
+		t.Error(err)
 	}
 	// Tagged for Now Playing (the host's file has none), its audio as it came.
 	got, err := os.ReadFile(want)

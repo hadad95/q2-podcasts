@@ -2,9 +2,11 @@ Shanling Q2 tools
 =================
 
 The Q2 runs Linux 5.10 on an Ingenic X2000 (MIPS32r2, nan2008) with glibc 2.28, no IPv6 and no CA
-bundle. q2-podcasts runs from the card's .podcasts folder as a Q2 Pod card app (q2-pod's
-patch/addon.c): Q2 Pod lists it in Streaming, starts it from that row, draws its page and keeps the
-Q2 awake while it downloads. Nothing is flashed for it.
+bundle. q2-podcasts runs from its folder on the card as a Q2 Pod card app (q2-pod's patch/addon.c).
+The ZIP has that folder as .podcasts; Q2 Pod 2.0.6 and later moves it, with all in it, to
+.q2/apps/podcasts, as q2app's relocatable=1 allows. Below, .podcasts is either. Q2 Pod lists it in
+Streaming, starts it from that row, draws its page and keeps the Q2 awake while it downloads. Nothing
+is flashed for it.
 
   build.sh     static Go for the Q2 and the card files, in target/shanlingq2/.podcasts, zipped as
                target/shanlingq2/q2-podcasts-vX.Y-SHA.zip (unzip that at the card's root)
@@ -14,7 +16,8 @@ Q2 awake while it downloads. Nothing is flashed for it.
   launcher.sh  installed as .podcasts/run: q2-podcasts copied to /tmp and run there at nice 10 in a
                restart loop
   q2app        installed as .podcasts/q2app: the card app manifest (name=Podcasts, search=Search
-               Podcasts, qr=0: the QR code opens from a row, not at every start)
+               Podcasts, qr=0: the QR code opens from a row, not at every start;
+               relocatable=1: Q2 Pod may move the folder)
   icon.png, icon-40.png
                installed beside it: Streaming's row icon, 52 px (Legacy) and 40 px (iPod), Q2 Pod's
                own Podcasts icon, so the row matches Library -> Podcasts
@@ -34,7 +37,7 @@ was never set, certificates are checked at the time a plain-HTTP Date header giv
 Device
 ------
 
-Q2 Pod runs /bin/sh /mnt/mmc/.podcasts/run when Streaming's Podcasts row is pressed and it isn't
+Q2 Pod runs /bin/sh on the folder's run when Streaming's Podcasts row is pressed and it isn't
 running. The launcher copies q2-podcasts and itself to /tmp and leaves the card at once, so USB
 storage can always take the card. The loop restarts it after a failure, waiting 5 s and doubling to
 a minute, and leaves its pid in /tmp/q2-podcasts. An exit of 0 (turned off from the Q2, or idle 15
